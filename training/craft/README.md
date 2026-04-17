@@ -81,5 +81,6 @@ Override those env vars if needed, and use `--mode auto|hardlink|symlink|copy` w
 ## References
 
 - [Training Roadmap](../docs/ROADMAP.md)
+- [Dataset Format](../docs/DATASET_FORMAT.md)
 - [Common Interfaces](../common/README.md)
 - [Provenance](docs/PROVENANCE.md)

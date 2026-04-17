@@ -65,6 +65,9 @@ data/raw/icdar2015/
 
 Dataset acquisition and local import both write manifests under `data/manifests/`, so each run has provenance for how the data arrived in the repo.
 
+The exact baseline dataset layout and annotation format are documented in
+[training/docs/DATASET_FORMAT.md](training/docs/DATASET_FORMAT.md).
+
 ## Experiments
 
 Experiment orchestration lives under `training/craft/config/experiments/`.
@@ -86,5 +89,6 @@ python inference/test.py --trained_model=[weightfile] --test_folder=[folder path
 
 - [training/docs/README.md](training/docs/README.md)
 - [training/docs/ROADMAP.md](training/docs/ROADMAP.md)
+- [training/docs/DATASET_FORMAT.md](training/docs/DATASET_FORMAT.md)
 - [training/craft/README.md](training/craft/README.md)
 - [training/craft/docs/PROVENANCE.md](training/craft/docs/PROVENANCE.md)
