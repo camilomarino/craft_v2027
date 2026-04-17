@@ -4,3 +4,13 @@
 *.pth
 result*
 weights*
+.pytest_cache/
+data/raw/**
+!data/raw/.gitkeep
+!data/raw/
+data/external/**
+!data/external/.gitkeep
+training/craft/exp/*
+!training/craft/exp/.gitkeep
+training/craft/vis_result/
+.codex
