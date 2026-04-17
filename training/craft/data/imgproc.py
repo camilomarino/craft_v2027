@@ -1,16 +1,16 @@
-"""  
+"""
 Copyright (c) 2019-present NAVER Corp.
 MIT License
 """
 
+import cv2
+
 # -*- coding: utf-8 -*-
 import numpy as np
-
-import cv2
 from skimage import io
 
 
-def loadImage(img_file):
+def load_image(img_file):
     img = io.imread(img_file)  # RGB order
     if img.shape[0] == 2:
         img = img[0]
@@ -23,7 +23,13 @@ def loadImage(img_file):
     return img
 
 
-def normalizeMeanVariance(
+def loadImage(img_file):
+    """Backward-compatible alias for the legacy helper name."""
+
+    return load_image(img_file)
+
+
+def normalize_mean_variance(
     in_img, mean=(0.485, 0.456, 0.406), variance=(0.229, 0.224, 0.225)
 ):
     # should be RGB order
@@ -39,7 +45,15 @@ def normalizeMeanVariance(
     return img
 
 
-def denormalizeMeanVariance(
+def normalizeMeanVariance(
+    in_img, mean=(0.485, 0.456, 0.406), variance=(0.229, 0.224, 0.225)
+):
+    """Backward-compatible alias for the legacy helper name."""
+
+    return normalize_mean_variance(in_img, mean=mean, variance=variance)
+
+
+def denormalize_mean_variance(
     in_img, mean=(0.485, 0.456, 0.406), variance=(0.229, 0.224, 0.225)
 ):
     # should be RGB order
@@ -49,6 +63,14 @@ def denormalizeMeanVariance(
     img *= 255.0
     img = np.clip(img, 0, 255).astype(np.uint8)
     return img
+
+
+def denormalizeMeanVariance(
+    in_img, mean=(0.485, 0.456, 0.406), variance=(0.229, 0.224, 0.225)
+):
+    """Backward-compatible alias for the legacy helper name."""
+
+    return denormalize_mean_variance(in_img, mean=mean, variance=variance)
 
 
 def resize_aspect_ratio(img, square_size, interpolation, mag_ratio=1):
@@ -85,7 +107,13 @@ def resize_aspect_ratio(img, square_size, interpolation, mag_ratio=1):
     return resized, ratio, valid_size_heatmap
 
 
-def cvt2HeatmapImg(img):
+def heatmap_to_image(img):
     img = (np.clip(img, 0, 1) * 255).astype(np.uint8)
     img = cv2.applyColorMap(img, cv2.COLORMAP_JET)
     return img
+
+
+def cvt2HeatmapImg(img):
+    """Backward-compatible alias for the legacy helper name."""
+
+    return heatmap_to_image(img)

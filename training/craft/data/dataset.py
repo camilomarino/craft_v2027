@@ -22,7 +22,7 @@ from data.imgaug import (
     random_crop,
 )
 from data.pseudo_label.make_charbox import PseudoCharBoxBuilder
-from utils.util import saveInput, saveImage
+from utils.util import save_image, save_input
 
 
 class CraftBaseDataset(Dataset):
@@ -163,7 +163,7 @@ class CraftBaseDataset(Dataset):
             all_affinity_bbox = []
 
         if self.vis_opt:
-            saveImage(
+            save_image(
                 self.img_names[index],
                 self.vis_test_dir,
                 image.copy(),
@@ -179,7 +179,7 @@ class CraftBaseDataset(Dataset):
         )
 
         if self.vis_opt:
-            saveInput(
+            save_input(
                 self.img_names[index],
                 self.vis_test_dir,
                 image,

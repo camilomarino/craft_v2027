@@ -1,90 +1,85 @@
 # craft-lab
 
-`craft-lab` is the training and research workspace for the CRAFT baseline in this repo.
+`craft-lab` is the active dataset/train/eval workspace for this repository.
+
+This subtree should be treated as the **baseline CRAFT family implementation**. General roadmaps and cross-model interfaces live one level up under `training/`.
 
 ## Scope
 
-This subtree is responsible for:
+This subtree owns:
 
-- reproducing the current two-stage baseline,
-- validating dataset layout before training,
-- running smoke, full baseline, and evaluation entrypoints,
-- providing a stable base for later data and architecture changes.
+- dataset registration, import, download, and validation,
+- declarative experiment plans,
+- baseline training and evaluation orchestration,
+- the reusable code needed to evolve the baseline without piling on more bash entrypoints.
 
 ## Runtime Layout
 
-Training code lives in `training/craft`, but datasets now live at repo root:
+Training code lives in `training/craft`, while datasets live at repo root:
 
 ```text
 data/raw/synthtext/SynthText/
 data/raw/icdar2015/
 ```
 
-Configs resolve those paths through `${SYNTHTEXT_ROOT}`, `${ICDAR2015_ROOT}`, and `${TRAINING_ROOT}`.
+Configs resolve these paths through `${SYNTHTEXT_ROOT}`, `${ICDAR2015_ROOT}`, and `${TRAINING_ROOT}`.
 
-## Commands
+## Primary Commands
 
 From the repo root:
 
 ```bash
+make dataset-list
+make prepare-baseline-data
+make import-existing-layout
 make check-layout
 make smoke
 make train-baseline
 make eval-baseline
 ```
 
+Direct CLI usage:
+
+```bash
+PYTHONPATH=training/craft/src python3 -m craftlab dataset list
+PYTHONPATH=training/craft/src python3 -m craftlab train list
+PYTHONPATH=training/craft/src python3 -m craftlab train run baseline_v1
+```
+
 With an explicit interpreter:
 
 ```bash
-make PYTHON=/path/to/python smoke
+make PYTHON=/path/to/python train-baseline
 ```
 
-You can also run the local Makefile directly:
+## Experiments
 
-```bash
-cd training/craft
-make check-layout
-make smoke
-```
+Experiment definitions live under `config/experiments/`.
 
-## Data Preparation
+- `baseline_v1`: full two-stage baseline.
+- `smoke_baseline`: short regression path.
 
-Repo-managed download scripts:
+Each experiment selects the stage order, runner (`train_synth`, `train`, `eval`), and YAML configs explicitly.
 
-```bash
-bash scripts/data/prepare_synthtext.sh
-bash scripts/data/prepare_icdar2015.sh
-```
+## Dataset Operations
 
-If the historical local layout already exists:
+Supported datasets are registered in the Python CLI and write provenance manifests into `data/manifests/`.
 
-```bash
-bash scripts/data/import_existing_layout.sh
-```
-
-The import script copies or hard-links from:
+Local import defaults:
 
 - `SYNTH_SRC=/home/cmarino/datasets/craft/SynthText`
 - `ICDAR_SRC=/home/cmarino/datasets/craft/ICDAR2015-layout`
 
-Override those env vars if needed.
-
-## Baseline Configs
-
-- `baseline/syn_train_baseline_smoke`
-- `baseline/syn_train_baseline`
-- `baseline/icdar2015_baseline_smoke`
-- `baseline/icdar2015_baseline`
-
-Those configs are the frozen starting point for later phases.
+Override those env vars if needed, and use `--mode auto|hardlink|symlink|copy` when importing.
 
 ## Notes
 
-- `python3` from the system environment may not include the trainer dependencies.
-- The training scripts still assume CUDA-capable execution for real runs.
-- The repo-local data layout is now the official contract; historical `datasets/` and `data_root_dir/` layouts are migration-only.
+- `python3` may not include the trainer dependencies; pass `PYTHON=/path/to/env/python` when needed.
+- Real training still assumes CUDA-capable execution.
+- Legacy `inference/` remains outside this subtree on purpose.
 
 ## References
 
-- [Roadmap](docs/ROADMAP.md)
+- [Training Roadmap](../docs/ROADMAP.md)
+- [Common Interfaces](../common/README.md)
 - [Provenance](docs/PROVENANCE.md)

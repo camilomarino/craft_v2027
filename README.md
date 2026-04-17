@@ -1,11 +1,11 @@
 # CRAFT Monorepo
 
-This repository combines two related codepaths around CRAFT text detection:
+This repo is now centered on one primary workflow: `dataset -> train -> eval` for the CRAFT baseline and follow-up experiments.
 
-- `inference/`: the legacy inference layout derived from the original upstream project.
-- `training/craft/`: the active research and training workspace used to reproduce and evolve the EasyOCR-style baseline.
+- `training/craft/` is the active surface for datasets, experiment plans, training, and evaluation.
+- `inference/` is preserved as an isolated legacy inference surface and is no longer the main entrypoint for experimentation.
 
-The current reproducible training recipe is `SynthText -> ICDAR2015`.
+The frozen baseline remains `SynthText -> ICDAR2015`.
 
 ## Repository Layout
 
@@ -15,36 +15,42 @@ The current reproducible training recipe is `SynthText -> ICDAR2015`.
 │   ├── external/
 │   ├── manifests/
 │   └── raw/
-├── docs/
 ├── inference/
-├── scripts/
-│   └── data/
 └── training/
+    ├── common/
+    ├── docs/
     └── craft/
+        ├── config/
+        │   ├── baseline/
+        │   └── experiments/
+        └── src/craftlab/
 ```
 
-## Quick Start
+## Primary Workflow
 
-Prepare data with one of these flows:
+Use the unified CLI through the root `Makefile`:
 
 ```bash
-make import-existing-layout
+make dataset-list
 make prepare-baseline-data
-```
-
-Then validate and run the baseline pipeline:
-
-```bash
+make import-existing-layout
 make check-layout
 make smoke
 make train-baseline
 make eval-baseline
 ```
 
+You can also call the CLI directly:
+
+```bash
+PYTHONPATH=training/craft/src python3 -m craftlab dataset validate
+PYTHONPATH=training/craft/src python3 -m craftlab train list
+PYTHONPATH=training/craft/src python3 -m craftlab train run baseline_v1
+```
+
 If you need a specific interpreter:
 
 ```bash
-make PYTHON=/path/to/python smoke
 make PYTHON=/path/to/python train-baseline
 ```
 
@@ -57,22 +63,28 @@ data/raw/synthtext/SynthText/
 data/raw/icdar2015/
 ```
 
-`training/craft` resolves these paths through config expansion, so training configs stay portable and do not hardcode machine-specific directories.
+Dataset acquisition and local import both write manifests under `data/manifests/`, so each run has provenance for how the data arrived in the repo.
 
-## Inference
+## Experiments
 
-The legacy inference entrypoint still works:
+Experiment orchestration lives under `training/craft/config/experiments/`.
+
+- `baseline_v1`: frozen two-stage baseline.
+- `smoke_baseline`: short smoke path for quick regression checks.
+
+This keeps stage order, runner choice, and config selection declarative instead of hiding them in bash scripts.
+
+## Legacy Inference
+
+The original inference entrypoint still works independently:
 
 ```bash
 python inference/test.py --trained_model=[weightfile] --test_folder=[folder path]
 ```
 
-Pretrained weights referenced by the original CRAFT project are not managed by the training workflow in this repo.
-
 ## Training Docs
 
-Start with:
-
+- [training/docs/README.md](training/docs/README.md)
+- [training/docs/ROADMAP.md](training/docs/ROADMAP.md)
 - [training/craft/README.md](training/craft/README.md)
-- [training/craft/docs/ROADMAP.md](training/craft/docs/ROADMAP.md)
 - [training/craft/docs/PROVENANCE.md](training/craft/docs/PROVENANCE.md)

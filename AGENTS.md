@@ -5,25 +5,29 @@
 This repository has two main surfaces:
 
 - `inference/`: legacy CRAFT inference code and assets such as `craft.py`, `test.py`, and `basenet/`.
-- `training/craft/`: the active training workspace, including configs in `config/`, reusable code in `src/`, model code in `model/`, metrics in `metrics/`, helper scripts in `scripts/`, and run outputs in `exp/`.
+- `training/`: the training platform. `training/common/` defines shared interfaces, `training/docs/` holds general roadmaps, and `training/craft/` is the frozen CRAFT-family baseline implementation.
 
-Datasets live at the repo root under `data/raw/synthtext/SynthText/` and `data/raw/icdar2015/`. Repo-level data preparation scripts are in `scripts/data/`.
+Datasets live at the repo root under `data/raw/synthtext/SynthText/` and `data/raw/icdar2015/`. Provenance manifests are written to `data/manifests/`.
 
 ## Build, Test, and Development Commands
 
 Run all commands from the repository root unless noted otherwise.
 
-- `make prepare-baseline-data`: download and prepare SynthText and ICDAR2015 into `data/raw/`.
-- `make import-existing-layout`: import datasets from an existing local layout.
+- `make dataset-list`: list registered datasets managed by the CLI.
+- `make prepare-baseline-data`: download and normalize SynthText and ICDAR2015 into `data/raw/`.
+- `make import-existing-layout`: import datasets from an existing local layout into `data/raw/`.
 - `make check-layout`: validate that required dataset paths and files exist.
-- `make smoke`: run a short baseline smoke pass.
-- `make train-baseline`: launch the full baseline pipeline `SynthText -> ICDAR2015`.
-- `make eval-baseline`: evaluate the trained baseline.
-- `make PYTHON=/path/to/python smoke`: use a specific interpreter, for example the project Conda env.
+- `make smoke`: run the `smoke_baseline` experiment plan.
+- `make train-baseline`: launch the `baseline_v1` experiment plan.
+- `make eval-baseline`: run the eval stage for `baseline_v1`.
+- `PYTHONPATH=training/craft/src python3 -m craftlab train list`: inspect available experiments directly through the CLI.
+- `make PYTHON=/path/to/python train-baseline`: use a specific interpreter, for example the project Conda env.
 
 ## Coding Style & Naming Conventions
 
 Python is the primary language. Follow existing style: 4-space indentation, `snake_case` for functions and variables, `PascalCase` for classes, and concise module names. Keep config names descriptive and stage-specific, for example `baseline/icdar2015_baseline.yaml`. There is no configured formatter in the repo, so match surrounding code closely and keep imports and file layout tidy.
+
+When adding a new detector family, prefer placing generic contracts in `training/common/` and the concrete implementation in its own subtree such as `training/craft/` or a future `training/<model_name>/`.
 
 ## Testing Guidelines
 

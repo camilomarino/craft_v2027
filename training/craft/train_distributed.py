@@ -1,25 +1,26 @@
 # -*- coding: utf-8 -*-
 import argparse
+import multiprocessing as mp
 import os
 import shutil
 import time
-import multiprocessing as mp
-import yaml
 
 import numpy as np
 import torch
 import torch.nn as nn
 import torch.optim as optim
 import wandb
+import yaml
 
-from config.load_config import load_yaml, DotDict
+from config.load_config import ConfigNode, load_config
+from craftlab.models import CraftBaseModel
 from craftlab.paths import training_root
-from data.dataset import SynthTextDataSet, CustomDataset
-from loss.mseloss import Maploss_v2, Maploss_v3
-from model.craft import CRAFT
+from data.dataset import CustomDataset, SynthTextDataSet
 from eval import main_eval
+from loss.mseloss import Maploss_v2, Maploss_v3
 from metrics.eval_det_iou import DetectionIoUEvaluator
-from utils.util import copyStateDict, save_parser
+from training.common.checkpoints import load_checkpoint
+from utils.util import copy_state_dict
 
 
 class Trainer(object):
@@ -88,14 +89,16 @@ class Trainer(object):
 
         if self.config.train.ckpt_path is not None:
             map_location = "cuda:%d" % gpu
-            param = torch.load(self.config.train.ckpt_path, map_location=map_location)
+            param = load_checkpoint(
+                self.config.train.ckpt_path, map_location=map_location
+            )
         else:
             param = None
 
         return param
 
     def adjust_learning_rate(self, optimizer, gamma, step, lr):
-        lr = lr * (gamma ** step)
+        lr = lr * (gamma**step)
         for param_group in optimizer.param_groups:
             param_group["lr"] = lr
         return param_group["lr"]
@@ -110,7 +113,7 @@ class Trainer(object):
         return criterion
 
     def iou_eval(self, dataset, train_step, buffer, model):
-        test_config = DotDict(self.config.test[dataset])
+        test_config = ConfigNode(self.config.test[dataset])
 
         val_result_dir = os.path.join(
             self.config.results_dir, "{}/{}".format(dataset + "_iou", str(train_step))
@@ -148,34 +151,47 @@ class Trainer(object):
         # SUPERVISION model
         if self.config.mode == "weak_supervision":
             if self.config.train.backbone == "vgg":
-                supervision_model = CRAFT(pretrained=False, amp=self.config.train.amp)
+                supervision_model = CraftBaseModel(
+                    pretrained=False,
+                    amp=self.config.train.amp,
+                )
             else:
                 raise Exception("Undefined architecture")
 
             # NOTE: only work on half GPU assign train / half GPU assign supervision setting
             supervision_device = total_gpu_num // 2 + self.gpu
             if self.config.train.ckpt_path is not None:
-                supervision_param = self.get_load_param(supervision_device)
-                supervision_model.load_state_dict(
-                    copyStateDict(supervision_param["craft"])
+                supervision_model.load_from_checkpoint(
+                    self.config.train.ckpt_path,
+                    map_location=f"cuda:{supervision_device}",
                 )
-                supervision_model = supervision_model.to(f"cuda:{supervision_device}")
+                supervision_model.net = supervision_model.net.to(
+                    f"cuda:{supervision_device}"
+                )
             print(f"Supervision model loading on : gpu {supervision_device}")
         else:
             supervision_model, supervision_device = None, None
 
         # TRAIN model
         if self.config.train.backbone == "vgg":
-            craft = CRAFT(pretrained=False, amp=self.config.train.amp)
+            craft = CraftBaseModel(
+                pretrained=False,
+                amp=self.config.train.amp,
+            )
         else:
             raise Exception("Undefined architecture")
 
         if self.config.train.ckpt_path is not None:
-            craft.load_state_dict(copyStateDict(self.net_param["craft"]))
+            craft.load_from_checkpoint(
+                self.config.train.ckpt_path,
+                map_location=f"cuda:{self.gpu}",
+            )
 
-        craft = nn.SyncBatchNorm.convert_sync_batchnorm(craft)
-        craft = craft.cuda()
-        craft = torch.nn.parallel.DistributedDataParallel(craft, device_ids=[self.gpu])
+        craft.net = nn.SyncBatchNorm.convert_sync_batchnorm(craft.net)
+        craft.net = craft.net.cuda()
+        craft.net = torch.nn.parallel.DistributedDataParallel(
+            craft.net, device_ids=[self.gpu]
+        )
 
         torch.backends.cudnn.benchmark = True
 
@@ -215,7 +231,7 @@ class Trainer(object):
         )
 
         if self.config.train.ckpt_path is not None and self.config.train.st_iter != 0:
-            optimizer.load_state_dict(copyStateDict(self.net_param["optimizer"]))
+            optimizer.load_state_dict(copy_state_dict(self.net_param["optimizer"]))
             self.config.train.st_iter = self.net_param["optimizer"]["state"][0]["step"]
             self.config.train.lr = self.net_param["optimizer"]["param_groups"][0]["lr"]
 
@@ -228,7 +244,7 @@ class Trainer(object):
                 self.config.train.ckpt_path is not None
                 and self.config.train.st_iter != 0
             ):
-                scaler.load_state_dict(copyStateDict(self.net_param["scaler"]))
+                scaler.load_state_dict(copy_state_dict(self.net_param["scaler"]))
         else:
             scaler = None
 
@@ -274,8 +290,8 @@ class Trainer(object):
 
                 if self.config.train.use_synthtext:
                     # Synth image load
-                    syn_image, syn_region_label, syn_affi_label, syn_confidence_mask = next(
-                        batch_syn
+                    syn_image, syn_region_label, syn_affi_label, syn_confidence_mask = (
+                        next(batch_syn)
                     )
                     syn_image = syn_image.cuda(non_blocking=True)
                     syn_region_label = syn_region_label.cuda(non_blocking=True)
@@ -284,10 +300,10 @@ class Trainer(object):
 
                     # concat syn & custom image
                     images = torch.cat((syn_image, images), 0)
-                    region_image_label = torch.cat(
-                        (syn_region_label, region_scores), 0
+                    region_image_label = torch.cat((syn_region_label, region_scores), 0)
+                    affinity_image_label = torch.cat(
+                        (syn_affi_label, affinity_scores), 0
                     )
-                    affinity_image_label = torch.cat((syn_affi_label, affinity_scores), 0)
                     confidence_mask_label = torch.cat(
                         (syn_confidence_mask, confidence_masks), 0
                     )
@@ -295,22 +311,22 @@ class Trainer(object):
                     region_image_label = region_scores
                     affinity_image_label = affinity_scores
                     confidence_mask_label = confidence_masks
+                batch = craft.build_batch(
+                    images,
+                    region_image_label,
+                    affinity_image_label,
+                    confidence_mask_label,
+                )
 
                 if self.config.train.amp:
                     with torch.cuda.amp.autocast():
-
-                        output, _ = craft(images)
-                        out1 = output[:, :, :, 0]
-                        out2 = output[:, :, :, 1]
-
-                        loss = criterion(
-                            region_image_label,
-                            affinity_image_label,
-                            out1,
-                            out2,
-                            confidence_mask_label,
-                            self.config.train.neg_rto,
-                            self.config.train.n_min_neg,
+                        outputs = craft.forward_train(batch)
+                        loss = craft.compute_loss(
+                            outputs,
+                            batch,
+                            criterion,
+                            neg_rto=self.config.train.neg_rto,
+                            n_min_neg=self.config.train.n_min_neg,
                         )
 
                     optimizer.zero_grad()
@@ -319,16 +335,13 @@ class Trainer(object):
                     scaler.update()
 
                 else:
-                    output, _ = craft(images)
-                    out1 = output[:, :, :, 0]
-                    out2 = output[:, :, :, 1]
-                    loss = criterion(
-                        region_image_label,
-                        affinity_image_label,
-                        out1,
-                        out2,
-                        confidence_mask_label,
-                        self.config.train.neg_rto,
+                    outputs = craft.forward_train(batch)
+                    loss = craft.compute_loss(
+                        outputs,
+                        batch,
+                        criterion,
+                        neg_rto=self.config.train.neg_rto,
+                        n_min_neg=self.config.train.n_min_neg,
                     )
 
                     optimizer.zero_grad()
@@ -375,11 +388,6 @@ class Trainer(object):
                                 buffer[i] = None
 
                         print("Saving state, index:", train_step)
-                        save_param_dic = {
-                            "iter": train_step,
-                            "craft": craft.state_dict(),
-                            "optimizer": optimizer.state_dict(),
-                        }
                         save_param_path = (
                             self.config.results_dir
                             + "/CRAFT_clr_"
@@ -387,8 +395,9 @@ class Trainer(object):
                             + ".pth"
                         )
 
+                        scaler_state = None
                         if self.config.train.amp:
-                            save_param_dic["scaler"] = scaler.state_dict()
+                            scaler_state = scaler.state_dict()
                             save_param_path = (
                                 self.config.results_dir
                                 + "/CRAFT_clr_amp_"
@@ -396,7 +405,12 @@ class Trainer(object):
                                 + ".pth"
                             )
 
-                        torch.save(save_param_dic, save_param_path)
+                        craft.save_checkpoint(
+                            save_param_path,
+                            step=train_step,
+                            optimizer_state=optimizer.state_dict(),
+                            scaler_state=scaler_state,
+                        )
 
                     # validation
                     self.iou_eval(
@@ -411,30 +425,32 @@ class Trainer(object):
                     break
 
             if self.config.mode == "weak_supervision":
-                state_dict = craft.module.state_dict()
-                supervision_model.load_state_dict(state_dict)
+                state_dict = craft.base_module().state_dict()
+                supervision_model.base_module().load_state_dict(state_dict)
                 trn_real_dataset.update_model(supervision_model)
 
         # save last model
         if self.gpu == 0:
-            save_param_dic = {
-                "iter": train_step,
-                "craft": craft.state_dict(),
-                "optimizer": optimizer.state_dict(),
-            }
             save_param_path = (
                 self.config.results_dir + "/CRAFT_clr_" + repr(train_step) + ".pth"
             )
 
+            scaler_state = None
             if self.config.train.amp:
-                save_param_dic["scaler"] = scaler.state_dict()
+                scaler_state = scaler.state_dict()
                 save_param_path = (
                     self.config.results_dir
                     + "/CRAFT_clr_amp_"
                     + repr(train_step)
                     + ".pth"
                 )
-            torch.save(save_param_dic, save_param_path)
+            craft.save_checkpoint(
+                save_param_path,
+                step=train_step,
+                optimizer_state=optimizer.state_dict(),
+                scaler_state=scaler_state,
+            )
+
 
 def main():
     parser = argparse.ArgumentParser(description="CRAFT custom data train")
@@ -453,7 +469,7 @@ def main():
 
     # load configure
     exp_name = args.yaml
-    config = load_yaml(args.yaml)
+    config = load_config(args.yaml)
 
     print("-" * 20 + " Options " + "-" * 20)
     print(yaml.dump(config))
@@ -488,7 +504,14 @@ def main():
     torch.multiprocessing.spawn(
         main_worker,
         nprocs=ngpus_per_node,
-        args=(args.port, ngpus_per_node, config, buffer_dict, exp_name, mode,),
+        args=(
+            args.port,
+            ngpus_per_node,
+            config,
+            buffer_dict,
+            exp_name,
+            mode,
+        ),
     )
 
 
@@ -508,7 +531,7 @@ def main_worker(gpu, port, ngpus_per_node, config, buffer_dict, exp_name, mode):
 
     batch_size = int(config["train"]["batch_size"] / ngpus_per_node)
     config["train"]["batch_size"] = batch_size
-    config = DotDict(config)
+    config = ConfigNode(config)
 
     # Start train
     trainer = Trainer(config, gpu, mode)
@@ -520,6 +543,7 @@ def main_worker(gpu, port, ngpus_per_node, config, buffer_dict, exp_name, mode):
 
     torch.distributed.barrier()
     torch.distributed.destroy_process_group()
+
 
 if __name__ == "__main__":
     main()

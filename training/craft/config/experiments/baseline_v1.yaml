@@ -1,0 +1,21 @@
+name: baseline_v1
+description: "Frozen baseline recipe: SynthText pretraining followed by ICDAR2015 fine-tuning and eval."
+train_datasets:
+  - synthtext
+  - icdar2015
+eval_datasets:
+  - icdar2015
+train_stages:
+  - name: synth_pretrain
+    runner: train_synth
+    config: baseline/syn_train_baseline
+    description: Stage-1 synthetic pretraining.
+  - name: icdar2015_finetune
+    runner: train
+    config: baseline/icdar2015_baseline
+    description: Stage-2 weak-supervision fine-tuning on ICDAR2015.
+eval_stage:
+  name: icdar2015_eval
+  runner: eval
+  config: baseline/icdar2015_baseline
+  description: Evaluate the baseline checkpoint on ICDAR2015.

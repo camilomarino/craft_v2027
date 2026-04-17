@@ -1,55 +1,63 @@
+import itertools
+import math
 import os
 import re
-import itertools
-
-import cv2
-import time
-import numpy as np
-import torch
-from torch.autograd import Variable
-
-from utils.craft_utils import getDetBoxes, adjustResultCoordinates
-from data import imgproc
-from data.dataset import SynthTextDataSet
-import math
 import xml.etree.ElementTree as elemTree
 
+import cv2
+import numpy as np
+import torch
 
-#-------------------------------------------------------------------------------------------------------------------#
-def rotatePoint(xc, yc, xp, yp, theta):
+from data import imgproc
+from data.dataset import SynthTextDataSet
+from training.common.interfaces import ModelBatch
+from utils.craft_utils import adjustResultCoordinates, getDetBoxes
+
+
+# -------------------------------------------------------------------------------------------------------------------#
+def rotate_point(xc, yc, xp, yp, theta):
     xoff = xp - xc
     yoff = yp - yc
 
-    cosTheta = math.cos(theta)
-    sinTheta = math.sin(theta)
-    pResx = cosTheta * xoff + sinTheta * yoff
-    pResy = - sinTheta * xoff + cosTheta * yoff
-    # pRes = (xc + pResx, yc + pResy)
-    return int(xc + pResx), int(yc + pResy)
+    cos_theta = math.cos(theta)
+    sin_theta = math.sin(theta)
+    x_res = cos_theta * xoff + sin_theta * yoff
+    y_res = -sin_theta * xoff + cos_theta * yoff
+    return int(xc + x_res), int(yc + y_res)
 
-def addRotatedShape(cx, cy, w, h, angle):
-    p0x, p0y = rotatePoint(cx, cy, cx - w / 2, cy - h / 2, -angle)
-    p1x, p1y = rotatePoint(cx, cy, cx + w / 2, cy - h / 2, -angle)
-    p2x, p2y = rotatePoint(cx, cy, cx + w / 2, cy + h / 2, -angle)
-    p3x, p3y = rotatePoint(cx, cy, cx - w / 2, cy + h / 2, -angle)
+
+def rotatePoint(xc, yc, xp, yp, theta):
+    """Backward-compatible alias for the legacy helper name."""
+
+    return rotate_point(xc, yc, xp, yp, theta)
+
+
+def add_rotated_shape(cx, cy, w, h, angle):
+    p0x, p0y = rotate_point(cx, cy, cx - w / 2, cy - h / 2, -angle)
+    p1x, p1y = rotate_point(cx, cy, cx + w / 2, cy - h / 2, -angle)
+    p2x, p2y = rotate_point(cx, cy, cx + w / 2, cy + h / 2, -angle)
+    p3x, p3y = rotate_point(cx, cy, cx - w / 2, cy + h / 2, -angle)
 
     points = [[p0x, p0y], [p1x, p1y], [p2x, p2y], [p3x, p3y]]
-
     return points
 
-def xml_parsing(xml):
-    tree = elemTree.parse(xml)
 
-    annotations = []  # Initialize the list to store labels
-    iter_element = tree.iter(tag="object")
+def addRotatedShape(cx, cy, w, h, angle):
+    """Backward-compatible alias for the legacy helper name."""
 
-    for element in iter_element:
-        annotation = {}  # Initialize the dict to store labels
+    return add_rotated_shape(cx, cy, w, h, angle)
 
-        annotation['name'] = element.find("name").text  # Save the name tag value
+
+def parse_xml_annotations(xml_path):
+    tree = elemTree.parse(xml_path)
+
+    annotations = []
+    for element in tree.iter(tag="object"):
+        annotation = {}
+
+        annotation["name"] = element.find("name").text
 
         box_coords = element.iter(tag="robndbox")
-
         for box_coord in box_coords:
             cx = float(box_coord.find("cx").text)
             cy = float(box_coord.find("cy").text)
@@ -57,96 +65,87 @@ def xml_parsing(xml):
             h = float(box_coord.find("h").text)
             angle = float(box_coord.find("angle").text)
 
-            convertcoodi = addRotatedShape(cx, cy, w, h, angle)
-
-            annotation['box_coodi'] = convertcoodi
+            annotation["box_coords"] = add_rotated_shape(cx, cy, w, h, angle)
             annotations.append(annotation)
 
         box_coords = element.iter(tag="bndbox")
-
         for box_coord in box_coords:
             xmin = int(box_coord.find("xmin").text)
             ymin = int(box_coord.find("ymin").text)
             xmax = int(box_coord.find("xmax").text)
             ymax = int(box_coord.find("ymax").text)
-            # annotation['bndbox'] = [xmin,ymin,xmax,ymax]
 
-            annotation['box_coodi'] = [[xmin, ymin], [xmax, ymin], [xmax, ymax],
-                                       [xmin, ymax]]
+            annotation["box_coords"] = [
+                [xmin, ymin],
+                [xmax, ymin],
+                [xmax, ymax],
+                [xmin, ymax],
+            ]
             annotations.append(annotation)
 
-
-
-
     bounds = []
-    for i in range(len(annotations)):
+    for annotation in annotations:
         box_info_dict = {"points": None, "text": None, "ignore": None}
-
-        box_info_dict["points"] = np.array(annotations[i]['box_coodi'])
-        if annotations[i]['name'] == "dnc":
+        box_info_dict["points"] = np.array(annotation["box_coords"])
+        if annotation["name"] == "dnc":
             box_info_dict["text"] = "###"
             box_info_dict["ignore"] = True
         else:
-            box_info_dict["text"] = annotations[i]['name']
+            box_info_dict["text"] = annotation["name"]
             box_info_dict["ignore"] = False
-
         bounds.append(box_info_dict)
-
-
 
     return bounds
 
-#-------------------------------------------------------------------------------------------------------------------#
 
-def load_prescription_gt(dataFolder):
+def xml_parsing(xml):
+    """Backward-compatible alias for the legacy helper name."""
+
+    return parse_xml_annotations(xml)
 
 
+# -------------------------------------------------------------------------------------------------------------------#
+def load_prescription_gt(data_folder):
     total_img_path = []
     total_imgs_bboxes = []
-    for (root, directories, files) in os.walk(dataFolder):
+    for root, directories, files in os.walk(data_folder):
+        _ = directories
         for file in files:
-            if '.jpg' in file:
+            if ".jpg" in file:
                 img_path = os.path.join(root, file)
                 total_img_path.append(img_path)
-            if '.xml' in file:
+            if ".xml" in file:
                 gt_path = os.path.join(root, file)
                 total_imgs_bboxes.append(gt_path)
 
-
     total_imgs_parsing_bboxes = []
     for img_path, bbox in zip(sorted(total_img_path), sorted(total_imgs_bboxes)):
-        # check file
-
         assert img_path.split(".jpg")[0] == bbox.split(".xml")[0]
-
-        result_label = xml_parsing(bbox)
+        result_label = parse_xml_annotations(bbox)
         total_imgs_parsing_bboxes.append(result_label)
-
-
     return total_imgs_parsing_bboxes, sorted(total_img_path)
 
 
-# NOTE
-def load_prescription_cleval_gt(dataFolder):
+def load_prescription_ground_truth(data_folder):
+    return load_prescription_gt(data_folder)
 
 
+def load_prescription_cleval_gt(data_folder):
     total_img_path = []
     total_gt_path = []
-    for (root, directories, files) in os.walk(dataFolder):
+    for root, directories, files in os.walk(data_folder):
+        _ = directories
         for file in files:
-            if '.jpg' in file:
+            if ".jpg" in file:
                 img_path = os.path.join(root, file)
                 total_img_path.append(img_path)
-            if '_cl.txt' in file:
+            if "_cl.txt" in file:
                 gt_path = os.path.join(root, file)
                 total_gt_path.append(gt_path)
 
-
     total_imgs_parsing_bboxes = []
     for img_path, gt_path in zip(sorted(total_img_path), sorted(total_gt_path)):
-        # check file
-
-        assert img_path.split(".jpg")[0] == gt_path.split('_label_cl.txt')[0]
+        assert img_path.split(".jpg")[0] == gt_path.split("_label_cl.txt")[0]
 
         lines = open(gt_path, encoding="utf-8").readlines()
         word_bboxes = []
@@ -157,7 +156,6 @@ def load_prescription_cleval_gt(dataFolder):
 
             box_points = [int(box_info[i]) for i in range(8)]
             box_info_dict["points"] = np.array(box_points)
-
             word_bboxes.append(box_info_dict)
         total_imgs_parsing_bboxes.append(word_bboxes)
 
@@ -204,21 +202,21 @@ def load_synthtext_gt(data_folder):
     return total_imgs_bboxes, total_img_path
 
 
-def load_icdar2015_gt(dataFolder, isTraing=False):
-    if isTraing:
-        img_folderName = "ch4_training_images"
-        gt_folderName = "ch4_training_localization_transcription_gt"
+def load_icdar2015_gt(data_folder, is_training=False):
+    if is_training:
+        image_folder_name = "ch4_training_images"
+        gt_folder_name = "ch4_training_localization_transcription_gt"
     else:
-        img_folderName = "ch4_test_images"
-        gt_folderName = "ch4_test_localization_transcription_gt"
+        image_folder_name = "ch4_test_images"
+        gt_folder_name = "ch4_test_localization_transcription_gt"
 
-    gt_folder_path = os.listdir(os.path.join(dataFolder, gt_folderName))
+    gt_folder_path = os.listdir(os.path.join(data_folder, gt_folder_name))
     total_imgs_bboxes = []
     total_img_path = []
     for gt_path in gt_folder_path:
-        gt_path = os.path.join(os.path.join(dataFolder, gt_folderName), gt_path)
+        gt_path = os.path.join(os.path.join(data_folder, gt_folder_name), gt_path)
         img_path = (
-            gt_path.replace(gt_folderName, img_folderName)
+            gt_path.replace(gt_folder_name, image_folder_name)
             .replace(".txt", ".jpg")
             .replace("gt_", "")
         )
@@ -234,39 +232,37 @@ def load_icdar2015_gt(dataFolder, isTraing=False):
             word = ",".join(word)
             box_points = np.array(box_points, np.int32).reshape(4, 2)
             cv2.polylines(
-                image, [np.array(box_points).astype(np.int)], True, (0, 0, 255), 1
+                image, [np.array(box_points).astype(np.int_)], True, (0, 0, 255), 1
             )
             box_info_dict["points"] = box_points
             box_info_dict["text"] = word
-            if word == "###":
-                box_info_dict["ignore"] = True
-            else:
-                box_info_dict["ignore"] = False
-
+            box_info_dict["ignore"] = word == "###"
             single_img_bboxes.append(box_info_dict)
         total_imgs_bboxes.append(single_img_bboxes)
         total_img_path.append(img_path)
     return total_imgs_bboxes, total_img_path
 
 
-def load_icdar2013_gt(dataFolder, isTraing=False):
+def load_icdar2015_ground_truth(data_folder, is_training=False):
+    return load_icdar2015_gt(data_folder, is_training=is_training)
 
-    # choose test dataset
-    if isTraing:
-        img_folderName = "Challenge2_Test_Task12_Images"
-        gt_folderName = "Challenge2_Test_Task1_GT"
+
+def load_icdar2013_gt(data_folder, is_training=False):
+    if is_training:
+        image_folder_name = "Challenge2_Test_Task12_Images"
+        gt_folder_name = "Challenge2_Test_Task1_GT"
     else:
-        img_folderName = "Challenge2_Test_Task12_Images"
-        gt_folderName = "Challenge2_Test_Task1_GT"
+        image_folder_name = "Challenge2_Test_Task12_Images"
+        gt_folder_name = "Challenge2_Test_Task1_GT"
 
-    gt_folder_path = os.listdir(os.path.join(dataFolder, gt_folderName))
+    gt_folder_path = os.listdir(os.path.join(data_folder, gt_folder_name))
 
     total_imgs_bboxes = []
     total_img_path = []
     for gt_path in gt_folder_path:
-        gt_path = os.path.join(os.path.join(dataFolder, gt_folderName), gt_path)
+        gt_path = os.path.join(os.path.join(data_folder, gt_folder_name), gt_path)
         img_path = (
-            gt_path.replace(gt_folderName, img_folderName)
+            gt_path.replace(gt_folder_name, image_folder_name)
             .replace(".txt", ".jpg")
             .replace("gt_", "")
         )
@@ -289,17 +285,17 @@ def load_icdar2013_gt(dataFolder, isTraing=False):
 
             box_info_dict["points"] = box
             box_info_dict["text"] = word
-            if word == "###":
-                box_info_dict["ignore"] = True
-            else:
-                box_info_dict["ignore"] = False
-
+            box_info_dict["ignore"] = word == "###"
             single_img_bboxes.append(box_info_dict)
 
         total_imgs_bboxes.append(single_img_bboxes)
         total_img_path.append(img_path)
 
     return total_imgs_bboxes, total_img_path
+
+
+def load_icdar2013_ground_truth(data_folder, is_training=False):
+    return load_icdar2013_gt(data_folder, is_training=is_training)
 
 
 def test_net(
@@ -358,4 +354,44 @@ def test_net(
     render_img = [render_score_text, render_score_link]
     # ret_score_text = imgproc.cvt2HeatmapImg(render_img)
 
+    return boxes, polys, render_img
+
+
+def test_detector_model(
+    model,
+    image,
+    cuda,
+    canvas_size=1280,
+    mag_ratio=1.5,
+):
+    device = "cuda" if cuda else None
+    predictions, outputs, image_info = model.predict_image_word_boxes(
+        image,
+        device=device,
+        canvas_size=canvas_size,
+        mag_ratio=mag_ratio,
+    )
+    char_heatmap = (
+        model.get_char_heatmap(outputs)[0, 0].detach().cpu().numpy().astype(np.float32)
+    )
+    affinity_heatmap = (
+        model.get_affinity_heatmap(outputs)[0, 0]
+        .detach()
+        .cpu()
+        .numpy()
+        .astype(np.float32)
+    )
+    char_heatmap = char_heatmap[: image_info.heatmap_height, : image_info.heatmap_width]
+    affinity_heatmap = affinity_heatmap[
+        : image_info.heatmap_height, : image_info.heatmap_width
+    ]
+    boxes = [np.asarray(pred.box) for pred in predictions]
+    polys = [np.asarray(pred.box) for pred in predictions]
+    for k in range(len(polys)):
+        if polys[k] is None:
+            polys[k] = boxes[k]
+
+    render_score_text = imgproc.cvt2HeatmapImg(char_heatmap.copy())
+    render_score_link = imgproc.cvt2HeatmapImg(affinity_heatmap.copy())
+    render_img = [render_score_text, render_score_link]
     return boxes, polys, render_img

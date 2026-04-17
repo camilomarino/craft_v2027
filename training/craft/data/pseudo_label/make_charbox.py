@@ -8,6 +8,7 @@ import torch
 
 from data import imgproc
 from data.pseudo_label.watershed import exec_watershed_by_version
+from training.common.interfaces import ModelBatch
 
 
 class PseudoCharBoxBuilder:
@@ -93,6 +94,12 @@ class PseudoCharBoxBuilder:
             word_img_torch = word_img_torch.permute(2, 0, 1).unsqueeze(0)
             word_img_torch = word_img_torch.type(torch.FloatTensor).cuda(gpu)
             with torch.cuda.amp.autocast():
+                if hasattr(net, "forward_eval") and hasattr(net, "get_char_heatmap"):
+                    outputs = net.forward_eval(ModelBatch(images=word_img_torch))
+                    char_heatmap = net.get_char_heatmap(outputs)
+                    affinity_heatmap = net.get_affinity_heatmap(outputs)
+                    return torch.cat([char_heatmap, affinity_heatmap], dim=1).permute(0, 2, 3, 1)
+
                 word_img_scores, _ = net(word_img_torch)
         return word_img_scores
 

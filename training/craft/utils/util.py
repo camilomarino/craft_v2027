@@ -1,5 +1,5 @@
-from collections import OrderedDict
 import os
+from collections import OrderedDict
 
 import cv2
 import numpy as np
@@ -8,7 +8,7 @@ from data import imgproc
 from utils import craft_utils
 
 
-def copyStateDict(state_dict):
+def copy_state_dict(state_dict):
     if list(state_dict.keys())[0].startswith("module"):
         start_idx = 1
     else:
@@ -20,7 +20,13 @@ def copyStateDict(state_dict):
     return new_state_dict
 
 
-def saveInput(
+def copyStateDict(state_dict):
+    """Backward-compatible alias for the legacy helper name."""
+
+    return copy_state_dict(state_dict)
+
+
+def save_input(
     imagename, vis_dir, image, region_scores, affinity_scores, confidence_mask
 ):
     image = np.uint8(image.copy())
@@ -71,7 +77,17 @@ def saveInput(
     # print(f'Logging train input into {outpath}')
 
 
-def saveImage(
+def saveInput(
+    imagename, vis_dir, image, region_scores, affinity_scores, confidence_mask
+):
+    """Backward-compatible alias for the legacy helper name."""
+
+    return save_input(
+        imagename, vis_dir, image, region_scores, affinity_scores, confidence_mask
+    )
+
+
+def save_image(
     imagename,
     vis_dir,
     image,
@@ -129,9 +145,32 @@ def saveImage(
     # print(f'Logging original image into {outpath}')
 
 
-def save_parser(args):
+def saveImage(
+    imagename,
+    vis_dir,
+    image,
+    bboxes,
+    affi_bboxes,
+    region_scores,
+    affinity_scores,
+    confidence_mask,
+):
+    """Backward-compatible alias for the legacy helper name."""
 
-    """ final options """
+    return save_image(
+        imagename,
+        vis_dir,
+        image,
+        bboxes,
+        affi_bboxes,
+        region_scores,
+        affinity_scores,
+        confidence_mask,
+    )
+
+
+def save_parser(args):
+    """final options"""
     with open(f"{args.results_dir}/opt.txt", "a", encoding="utf-8") as opt_file:
         opt_log = "------------ Options -------------\n"
         arg = vars(args)

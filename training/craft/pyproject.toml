@@ -4,8 +4,20 @@ version = "0.1.0"
 description = "Research-oriented CRAFT training baseline and roadmap."
 requires-python = ">=3.10"
 
+[project.scripts]
+craftlab = "craftlab.cli:main"
+
 [tool.setuptools]
 package-dir = {"" = "src"}
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.isort]
+profile = "black"
+line_length = 100
+known_first_party = ["craftlab", "training"]
+
+[tool.black]
+line-length = 100
+target-version = ["py310"]

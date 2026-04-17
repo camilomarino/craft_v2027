@@ -1,22 +1,28 @@
-PYTHON ?= python
+PYTHON ?= python3
+CLI = PYTHONPATH=training/craft/src $(PYTHON) -m craftlab
 
-.PHONY: prepare-baseline-data import-existing-layout check-layout smoke train-baseline eval-baseline
+.PHONY: dataset-list prepare-baseline-data import-existing-layout check-layout smoke train-baseline eval-baseline test
+
+dataset-list:
+	$(CLI) dataset list
 
 prepare-baseline-data:
-	bash scripts/data/prepare_synthtext.sh
-	bash scripts/data/prepare_icdar2015.sh
+	$(CLI) dataset prepare synthtext icdar2015
 
 import-existing-layout:
-	bash scripts/data/import_existing_layout.sh
+	$(CLI) dataset import synthtext icdar2015
 
 check-layout:
-	$(MAKE) -C training/craft PYTHON="$(PYTHON)" check-layout
+	$(CLI) dataset validate
 
 smoke:
-	$(MAKE) -C training/craft PYTHON="$(PYTHON)" smoke
+	$(CLI) train run smoke_baseline --python $(PYTHON)
 
 train-baseline:
-	$(MAKE) -C training/craft PYTHON="$(PYTHON)" train-baseline
+	$(CLI) train run baseline_v1 --python $(PYTHON)
 
 eval-baseline:
-	$(MAKE) -C training/craft PYTHON="$(PYTHON)" eval-baseline
+	$(CLI) eval run baseline_v1 --python $(PYTHON)
+
+test:
+	$(PYTHON) -m unittest discover -s training/tests -p 'test_*.py'

@@ -32,7 +32,7 @@ The command-line flow that was previously used successfully relied on Kaggle-hos
 
 This repo now supports both:
 
-- repo-managed download and normalization scripts under `scripts/data/`
+- repo-managed dataset commands through the unified `craftlab` CLI
 - importing an already existing local layout into `data/raw/...`
 
 ## Immediate Cleanup Targets
@@ -41,3 +41,5 @@ This repo now supports both:
 - centralize path handling,
 - isolate data layout from trainer-local directories,
 - preserve a frozen baseline line before architecture changes.
+
+General roadmaps and cross-model plans now live in `training/docs/`, while this directory stays focused on baseline-specific provenance.

@@ -7,20 +7,22 @@ import cv2
 import numpy as np
 import torch
 import torch.backends.cudnn as cudnn
-from tqdm import tqdm
 import wandb
+from tqdm import tqdm
+from training.common.evaluation import (
+    EvalAnnotation,
+    EvalSample,
+    PolygonIoUEvaluator,
+    evaluate_samples,
+)
 
-from config.load_config import load_yaml, DotDict
-from model.craft import CRAFT
-from metrics.eval_det_iou import DetectionIoUEvaluator
+from config.load_config import ConfigNode, load_config
+from craftlab.models import CraftBaseModel
 from utils.inference_boxes import (
-    test_net,
-    load_icdar2015_gt,
     load_icdar2013_gt,
+    load_icdar2015_gt,
     load_synthtext_gt,
 )
-from utils.util import copyStateDict
-
 
 
 def save_result_synth(img_file, img, pre_output, pre_box, gt_box=None, result_dir=""):
@@ -176,30 +178,18 @@ def overlay(image, region, affinity, single_img_bbox):
 
 
 def load_test_dataset_iou(test_folder_name, config):
-
-    if test_folder_name == "synthtext":
-        total_bboxes_gt, total_img_path = load_synthtext_gt(config.test_data_dir)
-
-    elif test_folder_name == "icdar2013":
-        total_bboxes_gt, total_img_path = load_icdar2013_gt(
-            dataFolder=config.test_data_dir
-        )
-
-    elif test_folder_name == "icdar2015":
-        total_bboxes_gt, total_img_path = load_icdar2015_gt(
-            dataFolder=config.test_data_dir
-        )
-
-    elif test_folder_name == "custom_data":
-        total_bboxes_gt, total_img_path = load_icdar2015_gt(
-            dataFolder=config.test_data_dir
-        )
-
-    else:
+    dataset_loaders = {
+        "synthtext": lambda: load_synthtext_gt(config.test_data_dir),
+        "icdar2013": lambda: load_icdar2013_gt(data_folder=config.test_data_dir),
+        "icdar2015": lambda: load_icdar2015_gt(data_folder=config.test_data_dir),
+        "custom_data": lambda: load_icdar2015_gt(data_folder=config.test_data_dir),
+    }
+    try:
+        loader = dataset_loaders[test_folder_name]
+    except KeyError:
         print("not found test dataset")
         return None, None
-
-    return total_bboxes_gt, total_img_path
+    return loader()
 
 
 def viz_test(img, pre_output, pre_box, gt_box, img_name, result_dir, test_folder_name):
@@ -225,7 +215,6 @@ def viz_test(img, pre_output, pre_box, gt_box, img_name, result_dir, test_folder
 
 
 def main_eval(model_path, backbone, config, evaluator, result_dir, buffer, model, mode):
-
     if not os.path.exists(result_dir):
         os.makedirs(result_dir, exist_ok=True)
 
@@ -237,104 +226,68 @@ def main_eval(model_path, backbone, config, evaluator, result_dir, buffer, model
         gpu_count = torch.cuda.device_count()
     gpu_idx = torch.cuda.current_device()
     torch.cuda.set_device(gpu_idx)
+    inference_model = model
 
-    # Only evaluation time
     if model is None:
         piece_imgs_path = total_imgs_path
 
         if backbone == "vgg":
-            model = CRAFT()
+            inference_model = CraftBaseModel(pretrained=False)
         else:
             raise Exception("Undefined architecture")
 
         print("Loading weights from checkpoint (" + model_path + ")")
-        net_param = torch.load(model_path, map_location=f"cuda:{gpu_idx}")
-        model.load_state_dict(copyStateDict(net_param["craft"]))
+        inference_model.load_from_checkpoint(model_path, map_location=f"cuda:{gpu_idx}")
 
         if config.cuda:
-            model = model.cuda()
+            inference_model = inference_model.cuda()
             cudnn.benchmark = False
 
-    # Distributed evaluation in the middle of training time
     else:
+        if backbone == "vgg" and not isinstance(model, CraftBaseModel):
+            inference_model = CraftBaseModel(pretrained=False, net=model)
         if buffer is not None:
-            # check all buffer value is None for distributed evaluation
             assert all(
                 v is None for v in buffer
             ), "Buffer already filled with another value."
         slice_idx = len(total_imgs_bboxes_gt) // gpu_count
 
-        # last gpu
         if gpu_idx == gpu_count - 1:
             piece_imgs_path = total_imgs_path[gpu_idx * slice_idx :]
-            # piece_imgs_bboxes_gt = total_imgs_bboxes_gt[gpu_idx * slice_idx:]
         else:
             piece_imgs_path = total_imgs_path[
                 gpu_idx * slice_idx : (gpu_idx + 1) * slice_idx
             ]
-            # piece_imgs_bboxes_gt = total_imgs_bboxes_gt[gpu_idx * slice_idx: (gpu_idx + 1) * slice_idx]
 
-    model.eval()
-
-    # -----------------------------------------------------------------------------------------------------------------#
-    total_imgs_bboxes_pre = []
-    for k, img_path in enumerate(tqdm(piece_imgs_path)):
-        image = cv2.imread(img_path)
-        image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-        single_img_bbox = []
-        bboxes, polys, score_text = test_net(
-            model,
-            image,
-            config.text_threshold,
-            config.link_threshold,
-            config.low_text,
-            config.cuda,
-            config.poly,
-            config.canvas_size,
-            config.mag_ratio,
-        )
-
-        for box in bboxes:
-            box_info = {"points": box, "text": "###", "ignore": False}
-            single_img_bbox.append(box_info)
-        total_imgs_bboxes_pre.append(single_img_bbox)
-        # Distributed evaluation -------------------------------------------------------------------------------------#
-        if buffer is not None:
-            buffer[gpu_idx * slice_idx + k] = single_img_bbox
-        # print(sum([element is not None for element in buffer]))
-        # -------------------------------------------------------------------------------------------------------------#
-
-        if config.vis_opt:
-            viz_test(
-                image,
-                score_text,
-                pre_box=polys,
-                gt_box=total_imgs_bboxes_gt[k],
-                img_name=img_path,
-                result_dir=result_dir,
-                test_folder_name="custom_data",
+    inference_model.eval()
+    samples = []
+    for gt, img_path in zip(total_imgs_bboxes_gt, piece_imgs_path):
+        annotations = [
+            EvalAnnotation(
+                points=item["points"],
+                text=item.get("text"),
+                ignore=bool(item.get("ignore", False)),
             )
-
-    # When distributed evaluation mode, wait until buffer is full filled
-    if buffer is not None:
-        while None in buffer:
-            continue
-        assert all(v is not None for v in buffer), "Buffer not filled"
-        total_imgs_bboxes_pre = buffer
-
-    results = []
-    for i, (gt, pred) in enumerate(zip(total_imgs_bboxes_gt, total_imgs_bboxes_pre)):
-        perSampleMetrics_dict = evaluator.evaluate_image(gt, pred)
-        results.append(perSampleMetrics_dict)
-
-    metrics = evaluator.combine_results(results)
+            for item in gt
+        ]
+        samples.append(EvalSample(image_path=img_path, annotations=annotations))
+    device = f"cuda:{gpu_idx}" if config.cuda else "cpu"
+    metrics = evaluate_samples(
+        inference_model,
+        samples,
+        device=device,
+        canvas_size=config.canvas_size,
+        mag_ratio=config.mag_ratio,
+        evaluator=evaluator,
+    )
     print(metrics)
     return metrics
 
+
 def cal_eval(config, data, res_dir_name, opt, mode):
-    evaluator = DetectionIoUEvaluator()
-    test_config = DotDict(config.test[data])
-    res_dir = os.path.join(os.path.join("exp", args.yaml), "{}".format(res_dir_name))
+    evaluator = PolygonIoUEvaluator()
+    test_config = ConfigNode(config.test[data])
+    res_dir = os.path.join("exp", args.yaml, f"{res_dir_name}")
 
     if opt == "iou_eval":
         main_eval(
@@ -364,8 +317,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     # load configure
-    config = load_yaml(args.yaml)
-    config = DotDict(config)
+    config = load_config(args.yaml)
+    config = ConfigNode(config)
 
     if config["wandb_opt"]:
         wandb.init(project="evaluation", entity="gmuffiness", name=args.yaml)

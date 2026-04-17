@@ -1,15 +1,24 @@
-PYTHON ?= python
+PYTHON ?= python3
+CLI = PYTHONPATH=../..:src $(PYTHON) -m craftlab
 
-.PHONY: check-layout smoke train-baseline eval-baseline
+.PHONY: dataset-list dataset-validate smoke train-baseline eval-baseline test
 
-check-layout:
-	$(PYTHON) scripts/check_layout.py
+dataset-list:
+	$(CLI) dataset list
+
+dataset-validate:
+	$(CLI) dataset validate
+
+check-layout: dataset-validate
 
 smoke:
-	PYTHON="$(PYTHON)" bash scripts/run_smoke.sh
+	$(CLI) train run smoke_baseline --python $(PYTHON)
 
 train-baseline:
-	PYTHON="$(PYTHON)" bash scripts/run_baseline_full.sh
+	$(CLI) train run baseline_v1 --python $(PYTHON)
 
 eval-baseline:
-	PYTHON="$(PYTHON)" bash scripts/run_eval_icdar2015.sh
+	$(CLI) eval run baseline_v1 --python $(PYTHON)
+
+test:
+	PYTHONPATH=../..:src $(PYTHON) -m unittest discover -s ../tests -p 'test_*.py'
