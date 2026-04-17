@@ -101,3 +101,20 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
+
+## Training And Research
+
+This repository now also includes an experimental training stack under [trainer/craft](/Users/camilo/phd2026/craft/trainer/craft).
+
+That subtree is the working baseline for:
+
+- reproducing the current two-stage CRAFT training recipe,
+- running smoke and full training from one place,
+- evolving the architecture and datasets incrementally.
+
+Start here:
+
+- [trainer/craft/README.md](/Users/camilo/phd2026/craft/trainer/craft/README.md)
+- [trainer/craft/docs/ROADMAP.md](/Users/camilo/phd2026/craft/trainer/craft/docs/ROADMAP.md)
+
+The dataset download procedure used for the current reproducible baseline is documented in [trainer/craft/README.md](/Users/camilo/phd2026/craft/trainer/craft/README.md), including the actual Kaggle/HTTP path used for SynthText and ICDAR2015.

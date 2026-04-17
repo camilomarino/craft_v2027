@@ -1,0 +1,11 @@
+[project]
+name = "craft-lab"
+version = "0.1.0"
+description = "Research-oriented CRAFT training baseline and roadmap."
+requires-python = ">=3.10"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
