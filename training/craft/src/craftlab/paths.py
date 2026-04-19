@@ -13,6 +13,43 @@ EXPECTED_ICDAR_DIRS = (
     "ch4_test_localization_transcription_gt",
 )
 
+EXPECTED_ICDAR2013_DIRS = (
+    "Challenge2_Training_Task12_Images",
+    "Challenge2_Training_Task1_GT",
+    "Challenge2_Test_Task12_Images",
+    "Challenge2_Test_Task1_GT",
+)
+
+EXPECTED_ICDAR2017_MLT_DIRS = (
+    "train_images",
+    "train_gts",
+    "val_images",
+    "val_gts",
+    "test_images",
+    "test_gts",
+)
+
+EXPECTED_MSRA_TD500_DIRS = (
+    "train_images",
+    "train_gts",
+    "test_images",
+    "test_gts",
+)
+
+EXPECTED_TOTALTEXT_DIRS = (
+    "train_images",
+    "train_gts",
+    "test_images",
+    "test_gts",
+)
+
+EXPECTED_CTW1500_DIRS = (
+    "train_images",
+    "train_gts",
+    "test_images",
+    "test_gts",
+)
+
 
 def repo_root() -> Path:
     return Path(__file__).resolve().parents[4]
@@ -34,13 +71,38 @@ def icdar2015_root() -> Path:
     return data_root() / "raw" / "icdar2015"
 
 
+def icdar2013_root() -> Path:
+    return data_root() / "raw" / "icdar2013"
+
+
+def icdar2017_mlt_root() -> Path:
+    return data_root() / "raw" / "icdar2017_mlt"
+
+
+def msra_td500_root() -> Path:
+    return data_root() / "raw" / "msra_td500"
+
+
+def totaltext_root() -> Path:
+    return data_root() / "raw" / "totaltext"
+
+
+def ctw1500_root() -> Path:
+    return data_root() / "raw" / "ctw1500"
+
+
 def dataset_roots() -> dict[str, str]:
     return {
         "REPO_ROOT": str(repo_root()),
         "TRAINING_ROOT": str(training_root()),
         "DATA_ROOT": str(data_root()),
         "SYNTHTEXT_ROOT": str(synthtext_root()),
+        "ICDAR2013_ROOT": str(icdar2013_root()),
         "ICDAR2015_ROOT": str(icdar2015_root()),
+        "ICDAR2017_MLT_ROOT": str(icdar2017_mlt_root()),
+        "MSRA_TD500_ROOT": str(msra_td500_root()),
+        "TOTALTEXT_ROOT": str(totaltext_root()),
+        "CTW1500_ROOT": str(ctw1500_root()),
     }
 
 
@@ -93,7 +155,12 @@ def ensure_repo_data_dirs() -> None:
         data_root() / "external",
         data_root() / "manifests",
         synthtext_root().parent,
+        icdar2013_root(),
         icdar2015_root(),
+        icdar2017_mlt_root(),
+        msra_td500_root(),
+        totaltext_root(),
+        ctw1500_root(),
     ):
         path.mkdir(parents=True, exist_ok=True)
 

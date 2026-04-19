@@ -35,6 +35,13 @@ This repo now supports both:
 - repo-managed dataset commands through the unified `craftlab` CLI
 - importing an already existing local layout into `data/raw/...`
 
+For the broader original-paper dataset set, provenance manifests now distinguish:
+
+- direct staged layouts via `<DATASET>_STAGE_DIR`,
+- predownloaded archives via `<DATASET>_ARCHIVE_PATH`,
+- network fetches via `<DATASET>_SOURCE_URLS`,
+- and the concrete source URL that was actually used.
+
 ## Immediate Cleanup Targets
 
 - keep the baseline reproducible,

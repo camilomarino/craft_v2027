@@ -1,5 +1,5 @@
-import numpy as np
 import cv2
+import numpy as np
 
 from data.boxEnlarge import enlargebox
 
@@ -23,13 +23,13 @@ class GaussianBuilder(object):
                     1
                     / 2
                     / np.pi
-                    / (self.sigma ** 2)
+                    / (self.sigma**2)
                     * np.exp(
                         -1
                         / 2
                         * (
-                            (i - self.init_size / 2) ** 2 / (self.sigma ** 2)
-                            + (j - self.init_size / 2) ** 2 / (self.sigma ** 2)
+                            (i - self.init_size / 2) ** 2 / (self.sigma**2)
+                            + (j - self.init_size / 2) ** 2 / (self.sigma**2)
                         )
                     )
                 )
@@ -76,6 +76,21 @@ class GaussianBuilder(object):
         warped_gaussian_map = cv2.warpPerspective(self.gaussian_map, M, (width, height))
         return warped_gaussian_map, width, height
 
+    def _valid_bbox_extent(self, bbox, map_h, map_w):
+        if bbox.size == 0:
+            return False
+        if (
+            np.any(~np.isfinite(bbox))
+            or np.any(bbox < 0)
+            or np.any(bbox[:, 0] > map_w)
+            or np.any(bbox[:, 1] > map_h)
+        ):
+            return False
+
+        width = int(np.max(bbox[:, 0]) - np.min(bbox[:, 0]))
+        height = int(np.max(bbox[:, 1]) - np.min(bbox[:, 1]))
+        return width > 0 and height > 0
+
     def add_gaussian_map_to_score_map(
         self, score_map, bbox, enlarge_size, horizontal_text_bool, map_type=None
     ):
@@ -100,7 +115,7 @@ class GaussianBuilder(object):
         bbox = enlargebox(bbox, map_h, map_w, enlarge_size, horizontal_text_bool)
 
         # If any one point of character bbox is out of range, don't put in on map
-        if np.any(bbox < 0) or np.any(bbox[:, 0] > map_w) or np.any(bbox[:, 1] > map_h):
+        if not self._valid_bbox_extent(bbox, map_h, map_w):
             return score_map
 
         bbox_left, bbox_top = np.array([np.min(bbox[:, 0]), np.min(bbox[:, 1])]).astype(
@@ -110,10 +125,13 @@ class GaussianBuilder(object):
         warped_gaussian_map, width, height = self.four_point_transform(
             bbox.astype(np.float32)
         )
+        if width <= 0 or height <= 0:
+            return score_map
 
         try:
             bbox_area_of_image = score_map[
-                bbox_top : bbox_top + height, bbox_left : bbox_left + width,
+                bbox_top : bbox_top + height,
+                bbox_left : bbox_left + width,
             ]
             high_value_score = np.where(
                 warped_gaussian_map > bbox_area_of_image,
@@ -121,7 +139,8 @@ class GaussianBuilder(object):
                 bbox_area_of_image,
             )
             score_map[
-                bbox_top : bbox_top + height, bbox_left : bbox_left + width,
+                bbox_top : bbox_top + height,
+                bbox_left : bbox_left + width,
             ] = high_value_score
 
         except Exception as e:

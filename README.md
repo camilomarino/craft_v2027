@@ -6,6 +6,8 @@ This repo is now centered on one primary workflow: `dataset -> train -> eval` fo
 - `inference/` is preserved as an isolated legacy inference surface and is no longer the main entrypoint for experimentation.
 
 The frozen baseline remains `SynthText -> ICDAR2015`.
+The dataset registry additionally covers the rest of the original CRAFT paper set:
+`ICDAR2013`, `ICDAR2017-MLT`, `MSRA-TD500`, `Total-Text`, and `CTW-1500`.
 
 ## Repository Layout
 
@@ -56,11 +58,17 @@ make PYTHON=/path/to/python train-baseline
 
 ## Data Layout
 
-The repo-level dataset contract is:
+The repo-level dataset contract includes canonical raw roots for the original CRAFT
+paper datasets:
 
 ```text
 data/raw/synthtext/SynthText/
+data/raw/icdar2013/
 data/raw/icdar2015/
+data/raw/icdar2017_mlt/
+data/raw/msra_td500/
+data/raw/totaltext/
+data/raw/ctw1500/
 ```
 
 Dataset acquisition and local import both write manifests under `data/manifests/`, so each run has provenance for how the data arrived in the repo.

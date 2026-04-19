@@ -8,20 +8,20 @@ import numpy as np
 import torch
 import torch.backends.cudnn as cudnn
 import wandb
-from tqdm import tqdm
-from training.common.evaluation import (
-    EvalAnnotation,
-    EvalSample,
-    PolygonIoUEvaluator,
-    evaluate_samples,
-)
-
 from config.load_config import ConfigNode, load_config
 from craftlab.models import CraftBaseModel
+from tqdm import tqdm
 from utils.inference_boxes import (
     load_icdar2013_gt,
     load_icdar2015_gt,
     load_synthtext_gt,
+)
+
+from training.common import (
+    PolygonIoUEvaluator,
+    evaluate_samples,
+    load_eval_samples,
+    load_model_for_eval,
 )
 
 
@@ -218,7 +218,7 @@ def main_eval(model_path, backbone, config, evaluator, result_dir, buffer, model
     if not os.path.exists(result_dir):
         os.makedirs(result_dir, exist_ok=True)
 
-    total_imgs_bboxes_gt, total_imgs_path = load_test_dataset_iou("custom_data", config)
+    dataset_name = getattr(config, "dataset_name", "custom_data")
 
     if mode == "weak_supervision" and torch.cuda.device_count() != 1:
         gpu_count = torch.cuda.device_count() // 2
@@ -229,16 +229,19 @@ def main_eval(model_path, backbone, config, evaluator, result_dir, buffer, model
     inference_model = model
 
     if model is None:
-        piece_imgs_path = total_imgs_path
-
-        if backbone == "vgg":
-            inference_model = CraftBaseModel(pretrained=False)
-        else:
-            raise Exception("Undefined architecture")
-
+        piece_samples = load_eval_samples(
+            dataset_name,
+            root=config.test_data_dir,
+            split="test",
+        )
         print("Loading weights from checkpoint (" + model_path + ")")
-        inference_model.load_from_checkpoint(model_path, map_location=f"cuda:{gpu_idx}")
-
+        inference_model = load_model_for_eval(
+            "craft_base",
+            config=config,
+            checkpoint_path=model_path,
+            map_location=f"cuda:{gpu_idx}" if config.cuda else "cpu",
+            strict=True,
+        )
         if config.cuda:
             inference_model = inference_model.cuda()
             cudnn.benchmark = False
@@ -250,31 +253,25 @@ def main_eval(model_path, backbone, config, evaluator, result_dir, buffer, model
             assert all(
                 v is None for v in buffer
             ), "Buffer already filled with another value."
-        slice_idx = len(total_imgs_bboxes_gt) // gpu_count
+        total_samples = load_eval_samples(
+            dataset_name,
+            root=config.test_data_dir,
+            split="test",
+        )
+        slice_idx = len(total_samples) // gpu_count
 
         if gpu_idx == gpu_count - 1:
-            piece_imgs_path = total_imgs_path[gpu_idx * slice_idx :]
+            piece_samples = total_samples[gpu_idx * slice_idx :]
         else:
-            piece_imgs_path = total_imgs_path[
+            piece_samples = total_samples[
                 gpu_idx * slice_idx : (gpu_idx + 1) * slice_idx
             ]
 
     inference_model.eval()
-    samples = []
-    for gt, img_path in zip(total_imgs_bboxes_gt, piece_imgs_path):
-        annotations = [
-            EvalAnnotation(
-                points=item["points"],
-                text=item.get("text"),
-                ignore=bool(item.get("ignore", False)),
-            )
-            for item in gt
-        ]
-        samples.append(EvalSample(image_path=img_path, annotations=annotations))
     device = f"cuda:{gpu_idx}" if config.cuda else "cpu"
     metrics = evaluate_samples(
         inference_model,
-        samples,
+        piece_samples,
         device=device,
         canvas_size=config.canvas_size,
         mag_ratio=config.mag_ratio,

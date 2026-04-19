@@ -1,0 +1,17 @@
+name: paper_icdar2015_repro
+description: "Paper-faithful ICDAR2015 fine-tuning from the existing SynthText checkpoint."
+train_datasets:
+  - synthtext
+  - icdar2015
+eval_datasets:
+  - icdar2015
+train_stages:
+  - name: icdar2015_finetune_paper
+    runner: train
+    config: baseline/icdar2015_paper_repro
+    description: Stage-2 paper-faithful weak-supervision fine-tuning on ICDAR2015 with SynthText mixing.
+eval_stage:
+  name: icdar2015_eval_paper
+  runner: eval
+  config: baseline/icdar2015_paper_repro
+  description: Evaluate the paper-faithful ICDAR2015 fine-tuned checkpoint.

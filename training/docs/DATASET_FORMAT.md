@@ -15,10 +15,25 @@ There are two different layers to keep separate:
 
 ## 1. Current raw dataset layout
 
-Today the baseline workflow uses two datasets with fixed repo-local paths:
+Today the baseline workflow uses two datasets directly, but the repo-level dataset
+registry now covers the full set from the original CRAFT paper:
+
+- `synthtext`
+- `icdar2013`
+- `icdar2015`
+- `icdar2017_mlt`
+- `msra_td500`
+- `totaltext`
+- `ctw1500`
+
+The current frozen baseline still trains only on `SynthText -> ICDAR2015`.
+
+Canonical repo-local raw paths:
 
 ```text
 data/raw/
+├── ctw1500/
+├── icdar2013/
 ├── synthtext/
 │   └── SynthText/
 │       ├── gt.mat
@@ -28,6 +43,9 @@ data/raw/
     ├── ch4_training_localization_transcription_gt/
     ├── ch4_test_images/
     └── ch4_test_localization_transcription_gt/
+├── icdar2017_mlt/
+├── msra_td500/
+└── totaltext/
 ```
 
 These paths are part of the current baseline contract and are validated by the dataset CLI.
@@ -36,6 +54,24 @@ Relevant code:
 
 - [training/craft/src/craftlab/paths.py](../craft/src/craftlab/paths.py)
 - [training/craft/src/craftlab/datasets.py](../craft/src/craftlab/datasets.py)
+
+Additional paper datasets use a canonical split layout under their dataset root:
+
+```text
+train_images/
+train_gts/
+test_images/
+test_gts/
+```
+
+`icdar2017_mlt` additionally keeps:
+
+```text
+val_images/
+val_gts/
+```
+
+The common evaluator consumes those canonical layouts per dataset name.
 
 ## 2. What the frozen CRAFT baseline expects
 

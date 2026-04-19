@@ -28,6 +28,8 @@ class CliAndExperimentTests(unittest.TestCase):
         result = self._run_cli("train", "list")
         self.assertIn("baseline_v1", result.stdout)
         self.assertIn("smoke_baseline", result.stdout)
+        self.assertIn("paper_icdar2015_repro", result.stdout)
+        self.assertIn("paper_icdar2015_repro_smoke", result.stdout)
 
     def test_eval_dry_run_resolves_baseline(self) -> None:
         result = self._run_cli(
@@ -35,11 +37,30 @@ class CliAndExperimentTests(unittest.TestCase):
         )
         self.assertIn("baseline_v1:icdar2015_eval", result.stdout)
 
+    def test_eval_dry_run_resolves_paper_repro(self) -> None:
+        result = self._run_cli(
+            "eval", "run", "paper_icdar2015_repro", "--dry-run", "--skip-validate"
+        )
+        self.assertIn("paper_icdar2015_repro:icdar2015_eval_paper", result.stdout)
+
     def test_cli_help_lists_top_level_commands(self) -> None:
         result = self._run_cli("--help")
         self.assertIn("dataset", result.stdout)
         self.assertIn("train", result.stdout)
         self.assertIn("eval", result.stdout)
+
+    def test_dataset_list_contains_original_craft_paper_datasets(self) -> None:
+        result = self._run_cli("dataset", "list")
+        for dataset_name in (
+            "synthtext",
+            "icdar2013",
+            "icdar2015",
+            "icdar2017_mlt",
+            "msra_td500",
+            "totaltext",
+            "ctw1500",
+        ):
+            self.assertIn(dataset_name, result.stdout)
 
 
 if __name__ == "__main__":

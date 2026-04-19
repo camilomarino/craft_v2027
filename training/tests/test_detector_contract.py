@@ -6,6 +6,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
+
 from training.common.interfaces import (
     DetectorModel,
     EvalImageInfo,
@@ -14,6 +15,7 @@ from training.common.interfaces import (
 )
 from training.common.postprocessing import HeatmapWordPostprocessConfig
 from training.craft.src.craftlab.models.craft_base import CraftBaseModel
+from training.craft_modern.models import CraftPhase2Model
 
 
 class ContractDummyDetector(DetectorModel):
@@ -139,6 +141,14 @@ class DummyDetectorContractTests(DetectorContractMixin, unittest.TestCase):
 class CraftBaseContractTests(DetectorContractMixin, unittest.TestCase):
     def make_model(self) -> DetectorModel:
         return CraftBaseModel(pretrained=False)
+
+    def make_batch(self) -> ModelBatch:
+        return ModelBatch(images=torch.randn(1, 3, 64, 64))
+
+
+class CraftPhase2ContractTests(DetectorContractMixin, unittest.TestCase):
+    def make_model(self) -> DetectorModel:
+        return CraftPhase2Model(pretrained=False)
 
     def make_batch(self) -> ModelBatch:
         return ModelBatch(images=torch.randn(1, 3, 64, 64))

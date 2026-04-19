@@ -20,9 +20,15 @@ Training code lives in `training/craft`, while datasets live at repo root:
 ```text
 data/raw/synthtext/SynthText/
 data/raw/icdar2015/
+data/raw/icdar2013/
+data/raw/icdar2017_mlt/
+data/raw/msra_td500/
+data/raw/totaltext/
+data/raw/ctw1500/
 ```
 
-Configs resolve these paths through `${SYNTHTEXT_ROOT}`, `${ICDAR2015_ROOT}`, and `${TRAINING_ROOT}`.
+Configs resolve these paths through `${SYNTHTEXT_ROOT}`, `${ICDAR2015_ROOT}`, and
+the additional dataset root vars exposed by `craftlab.paths`.
 
 ## Primary Commands
 
@@ -65,10 +71,22 @@ Each experiment selects the stage order, runner (`train_synth`, `train`, `eval`)
 
 Supported datasets are registered in the Python CLI and write provenance manifests into `data/manifests/`.
 
+Download/prepare overrides use dataset-specific env vars:
+
+- `<DATASET>_SOURCE_URLS`
+- `<DATASET>_ARCHIVE_PATH`
+- `<DATASET>_STAGE_DIR`
+- `<DATASET>_CURL_CONFIG`
+
 Local import defaults:
 
 - `SYNTH_SRC=/home/cmarino/datasets/craft/SynthText`
 - `ICDAR_SRC=/home/cmarino/datasets/craft/ICDAR2015-layout`
+- `ICDAR2013_SRC=/home/cmarino/datasets/craft/ICDAR2013`
+- `ICDAR2017_MLT_SRC=/home/cmarino/datasets/craft/ICDAR2017-MLT`
+- `MSRA_TD500_SRC=/home/cmarino/datasets/craft/MSRA-TD500`
+- `TOTALTEXT_SRC=/home/cmarino/datasets/craft/TotalText`
+- `CTW1500_SRC=/home/cmarino/datasets/craft/CTW1500`
 
 Override those env vars if needed, and use `--mode auto|hardlink|symlink|copy` when importing.
 

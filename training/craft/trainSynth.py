@@ -4,6 +4,7 @@ import multiprocessing as mp
 import os
 import shutil
 import time
+from pathlib import Path
 
 import numpy as np
 import torch
@@ -21,6 +22,16 @@ from loss.mseloss import Maploss_v2, Maploss_v3
 from metrics.eval_det_iou import DetectionIoUEvaluator
 from training.common.checkpoints import load_checkpoint
 from utils.util import copy_state_dict
+
+
+def resolve_config_copy_paths(config_root, yaml_arg, results_dir):
+    yaml_path = Path(yaml_arg)
+    if not yaml_path.is_absolute():
+        yaml_path = config_root / f"{yaml_arg}.yaml"
+    elif yaml_path.suffix != ".yaml":
+        yaml_path = yaml_path.with_suffix(".yaml")
+    copied_yaml_path = os.path.join(results_dir, yaml_path.name)
+    return yaml_path, copied_yaml_path
 
 
 class Trainer(object):
@@ -183,7 +194,6 @@ class Trainer(object):
         loss_value = 0
         batch_time = 0
         epoch = 0
-        start_time = time.time()
 
         while train_step < whole_training_step:
             self.trn_sampler.set_epoch(train_step)
@@ -196,6 +206,7 @@ class Trainer(object):
                     confidence_mask,
                 ),
             ) in enumerate(trn_loader):
+                iter_start_time = time.time()
                 craft.train()
                 if train_step > 0 and train_step % self.config.train.lr_decay == 0:
                     update_lr_rate_step += 1
@@ -247,9 +258,8 @@ class Trainer(object):
                     loss.backward()
                     optimizer.step()
 
-                end_time = time.time()
                 loss_value += loss.item()
-                batch_time += end_time - start_time
+                batch_time += time.time() - iter_start_time
 
                 if train_step > 0 and train_step % 5 == 0 and self.gpu == 0:
                     mean_loss = loss_value / 5
@@ -378,9 +388,12 @@ def main():
         os.makedirs(res_dir)
 
     # Duplicate yaml file to result_dir
-    copied_yaml_path = os.path.join(res_dir, args.yaml) + ".yaml"
+    source_yaml_path, copied_yaml_path = resolve_config_copy_paths(
+        config_dir, args.yaml, res_dir
+    )
     os.makedirs(os.path.dirname(copied_yaml_path), exist_ok=True)
-    shutil.copy(config_dir / f"{args.yaml}.yaml", copied_yaml_path)
+    if os.path.abspath(source_yaml_path) != os.path.abspath(copied_yaml_path):
+        shutil.copy(source_yaml_path, copied_yaml_path)
 
     ngpus_per_node = torch.cuda.device_count()
     print(f"Total device num : {ngpus_per_node}")

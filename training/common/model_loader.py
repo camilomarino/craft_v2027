@@ -1,0 +1,72 @@
+from __future__ import annotations
+
+from typing import Any, Callable
+
+from training.common.interfaces import DetectorModel
+
+ModelBuilder = Callable[[Any], DetectorModel]
+
+
+def _build_craft_base(config: Any) -> DetectorModel:
+    from training.craft.src.craftlab.models.craft_base import (
+        CraftBaseModel,
+        CraftPostprocessConfig,
+    )
+
+    if hasattr(config, "model") and getattr(config.model, "get", None):
+        postprocess_cfg = getattr(config.model, "postprocess", {})
+        if postprocess_cfg:
+            postprocess = CraftPostprocessConfig(**dict(postprocess_cfg))
+        else:
+            postprocess = CraftPostprocessConfig()
+        amp = bool(getattr(config.model, "amp", False))
+    else:
+        postprocess = CraftPostprocessConfig(
+            text_threshold=float(getattr(config, "text_threshold", 0.7)),
+            link_threshold=float(getattr(config, "link_threshold", 0.4)),
+            low_text=float(getattr(config, "low_text", 0.4)),
+            poly=bool(getattr(config, "poly", False)),
+        )
+        amp = False
+
+    return CraftBaseModel(pretrained=False, amp=amp, postprocess=postprocess)
+
+
+def _build_craft_phase2(config: Any) -> DetectorModel:
+    from training.craft_modern.train import build_model
+
+    return build_model(config)
+
+
+MODEL_BUILDERS: dict[str, ModelBuilder] = {
+    "craft_base": _build_craft_base,
+    "craft_phase2": _build_craft_phase2,
+}
+
+
+def build_model_from_family(model_family: str, config: Any) -> DetectorModel:
+    try:
+        builder = MODEL_BUILDERS[model_family]
+    except KeyError as exc:
+        known = ", ".join(sorted(MODEL_BUILDERS))
+        raise ValueError(
+            f"Unknown model family '{model_family}'. Known model families: {known}"
+        ) from exc
+    return builder(config)
+
+
+def load_model_for_eval(
+    model_family: str,
+    *,
+    config: Any,
+    checkpoint_path: str,
+    map_location: Any = None,
+    strict: bool = True,
+) -> DetectorModel:
+    model = build_model_from_family(model_family, config)
+    model.load_from_checkpoint(
+        checkpoint_path,
+        map_location=map_location,
+        strict=strict,
+    )
+    return model
