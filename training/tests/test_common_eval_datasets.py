@@ -31,6 +31,25 @@ class CommonEvalDatasetTests(unittest.TestCase):
         self.assertEqual(samples[0].annotations[0].text, "HELLO")
         self.assertTrue(samples[0].annotations[1].ignore)
 
+    def test_load_eval_samples_reads_icdar2013_space_separated_annotations(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            image_dir = root / "Challenge2_Test_Task12_Images"
+            gt_dir = root / "Challenge2_Test_Task1_GT"
+            self._touch_image(image_dir / "100.jpg")
+            gt_dir.mkdir(parents=True)
+            (gt_dir / "gt_100.txt").write_text(
+                '101 147 587 371 "HEALTH"\n',
+                encoding="utf-8",
+            )
+
+            samples = load_eval_samples("icdar2013", root=root, split="test")
+
+        self.assertEqual(len(samples), 1)
+        self.assertEqual(len(samples[0].annotations), 1)
+        self.assertEqual(samples[0].annotations[0].text, "HEALTH")
+        self.assertEqual(samples[0].annotations[0].points.tolist(), [[101.0, 147.0], [587.0, 147.0], [587.0, 371.0], [101.0, 371.0]])
+
     def test_load_eval_samples_reads_icdar2015_annotations(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
@@ -83,6 +102,7 @@ class CommonEvalDatasetTests(unittest.TestCase):
         self.assertEqual(len(samples), 1)
         self.assertEqual(len(samples[0].annotations), 1)
         self.assertEqual(samples[0].annotations[0].points.shape, (4, 2))
+        self.assertEqual(samples[0].annotations[0].points.tolist(), [[100.0, 60.0], [140.0, 60.0], [140.0, 80.0], [100.0, 80.0]])
 
     def test_load_eval_samples_reads_totaltext_annotations(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

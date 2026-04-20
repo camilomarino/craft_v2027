@@ -42,10 +42,15 @@ def _polygon_annotation(
 
 
 def _parse_icdar2013_line(line: str) -> EvalAnnotation:
-    parts = _split_csv(line)
-    coords = np.asarray([_to_int(parts[idx]) for idx in range(4)], dtype=np.float32)
+    try:
+        parts = _split_csv(line)
+        coords = np.asarray([_to_int(parts[idx]) for idx in range(4)], dtype=np.float32)
+        text = ",".join(parts[4:]).strip().strip('"')
+    except (IndexError, ValueError):
+        parts = [part for part in re.split(r"\s+", line.encode("utf-8").decode("utf-8-sig").strip()) if part]
+        coords = np.asarray([_to_int(parts[idx]) for idx in range(4)], dtype=np.float32)
+        text = " ".join(parts[4:]).strip().strip('"')
     x_min, y_min, x_max, y_max = coords.tolist()
-    text = ",".join(parts[4:]).strip().strip('"')
     points = np.asarray(
         [
             [x_min, y_min],
@@ -125,7 +130,9 @@ def _parse_msra_td500_line(line: str) -> EvalAnnotation:
             continue
     if len(numeric_tokens) < 5:
         raise ValueError(f"Could not parse MSRA-TD500 annotation line: {line}")
-    x_center, y_center, width, height, angle = numeric_tokens[-5:]
+    x_top_left, y_top_left, width, height, angle = numeric_tokens[-5:]
+    x_center = x_top_left + (width / 2.0)
+    y_center = y_top_left + (height / 2.0)
     points = _rotated_rect_to_polygon(x_center, y_center, width, height, angle)
     return _polygon_annotation(points, text="", ignore=False)
 
