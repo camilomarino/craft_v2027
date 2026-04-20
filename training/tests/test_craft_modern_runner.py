@@ -275,6 +275,30 @@ class CraftModernRunnerTests(unittest.TestCase):
             )
             self.assertEqual(config_snapshot["train"]["seed"], 1337)
 
+    def test_periodic_checkpoint_updates_last_without_step_snapshots_by_default(
+        self,
+    ) -> None:
+        runner = Phase2CraftRunner()
+        model = _RunnerDummyModel()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            raw = _base_config_dict()
+            raw["train"]["last_checkpoint_path"] = str(tmp / "last.pth")
+            raw["train"]["save_every_n_steps"] = 1
+            raw["train"]["max_steps"] = 1
+            config = ConfigNode(raw)
+
+            with patch.object(
+                Phase2CraftRunner,
+                "_build_adapter",
+                return_value=_FakeAdapter(),
+            ):
+                result = runner.fit(model, config)
+
+            self.assertEqual(result["step"], 1)
+            self.assertTrue((tmp / "last.pth").exists())
+            self.assertFalse((tmp / "last_step1.pth").exists())
+
     def test_early_stopping_uses_full_validation(self) -> None:
         runner = Phase2CraftRunner()
         model = _RunnerDummyModel()

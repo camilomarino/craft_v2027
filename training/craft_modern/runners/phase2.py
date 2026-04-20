@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import warnings
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -494,6 +495,14 @@ class Phase2CraftRunner(TrainerRunner):
             ),
             cudnn_benchmark=bool(config.train.get("cudnn_benchmark", False)),
         )
+        warnings.filterwarnings(
+            "once",
+            message=(
+                ".*upsample_bilinear2d_backward_out_cuda does not have a "
+                "deterministic implementation.*"
+            ),
+            category=UserWarning,
+        )
         model.to(device)
 
         teacher = self._build_teacher(config, device)
@@ -571,6 +580,9 @@ class Phase2CraftRunner(TrainerRunner):
 
         accumulation_steps = max(int(config.train.gradient_accumulation_steps), 1)
         save_every_n_steps = int(config.train.get("save_every_n_steps", 0))
+        keep_step_checkpoints = bool(
+            config.train.get("keep_step_checkpoints", False)
+        )
         best_checkpoint_path = config.train.get("best_checkpoint_path")
         last_checkpoint_path = config.train.get(
             "last_checkpoint_path", config.train.get("save_checkpoint_path")
@@ -646,16 +658,9 @@ class Phase2CraftRunner(TrainerRunner):
             state.step += 1
 
             if save_every_n_steps > 0 and state.step % save_every_n_steps == 0:
-                periodic_path = None
-                if last_checkpoint_path:
-                    periodic_path = str(
-                        Path(last_checkpoint_path).with_name(
-                            f"{Path(last_checkpoint_path).stem}_step{state.step}{Path(last_checkpoint_path).suffix or '.pth'}"
-                        )
-                    )
                 self._save_runner_checkpoint(
                     model,
-                    periodic_path,
+                    last_checkpoint_path,
                     config=config,
                     step=state.step,
                     optimizer=optimizer,
@@ -671,6 +676,30 @@ class Phase2CraftRunner(TrainerRunner):
                         ),
                     },
                 )
+                if keep_step_checkpoints and last_checkpoint_path:
+                    periodic_path = str(
+                        Path(last_checkpoint_path).with_name(
+                            f"{Path(last_checkpoint_path).stem}_step{state.step}{Path(last_checkpoint_path).suffix or '.pth'}"
+                        )
+                    )
+                    self._save_runner_checkpoint(
+                        model,
+                        periodic_path,
+                        config=config,
+                        step=state.step,
+                        optimizer=optimizer,
+                        scheduler=scheduler,
+                        scaler=scaler,
+                        amp_enabled=amp_enabled,
+                        ema=ema,
+                        state=state,
+                        extra={
+                            "running_loss": running_loss,
+                            "grad_norm": (
+                                float(grad_norm) if grad_norm is not None else None
+                            ),
+                        },
+                    )
 
             if (
                 fast_val_enabled

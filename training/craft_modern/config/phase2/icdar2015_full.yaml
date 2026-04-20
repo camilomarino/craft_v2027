@@ -18,7 +18,7 @@ train:
   batch_size: 1
   num_workers: 0
   shuffle: false
-  pin_memory: true
+  pin_memory: false
   drop_last: false
   amp: true
   lr: 0.0001
@@ -54,6 +54,7 @@ train:
   last_checkpoint_path: "${TRAINING_ROOT}/exp/phase2/icdar2015_full/last_checkpoint.pth"
   best_checkpoint_path: "${TRAINING_ROOT}/exp/phase2/icdar2015_full/best_checkpoint.pth"
   save_every_n_steps: 1000
+  keep_step_checkpoints: false
   history_path: "${TRAINING_ROOT}/exp/phase2/icdar2015_full/history.json"
   run_metadata_path: "${TRAINING_ROOT}/exp/phase2/icdar2015_full/run_metadata.json"
   config_snapshot_path: "${TRAINING_ROOT}/exp/phase2/icdar2015_full/config_snapshot.json"

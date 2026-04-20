@@ -25,3 +25,14 @@ class CraftModernConfigTests(unittest.TestCase):
             "/training/craft_modern/exp/phase2/icdar2015_smoke",
             config.train.run_metadata_path,
         )
+
+    def test_synth_resume_safe_config_points_to_resume_checkpoint(self) -> None:
+        config = ConfigNode(load_config("phase2/synth_resume_safe"))
+        self.assertEqual(config.data.dataset_name, "synthtext")
+        self.assertIn(
+            "/training/craft_modern/exp/phase2/synth_full/last_checkpoint_step900.pth",
+            config.train.resume_checkpoint,
+        )
+        self.assertFalse(config.train.pin_memory)
+        self.assertEqual(config.train.save_every_n_steps, 1000)
+        self.assertFalse(config.train.keep_step_checkpoints)
