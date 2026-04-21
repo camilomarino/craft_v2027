@@ -57,6 +57,11 @@ class TrainLoopState:
 class Phase2CraftRunner(TrainerRunner):
     runner_name = "phase2_craft"
 
+    def _use_ema(self, config: Any) -> bool:
+        if config.train.get("use_ema") is not None:
+            return bool(config.train.get("use_ema"))
+        return config.train.get("ema_decay") is not None
+
     def _resolve_device(self, configured_device: str | None) -> torch.device:
         if not configured_device:
             return torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
@@ -375,7 +380,7 @@ class Phase2CraftRunner(TrainerRunner):
         scheduler: torch.optim.lr_scheduler.LambdaLR,
         scaler: torch.cuda.amp.GradScaler,
         amp_enabled: bool,
-        ema: ExponentialMovingAverage,
+        ema: ExponentialMovingAverage | None,
         state: TrainLoopState,
         extra: dict[str, Any] | None = None,
     ) -> None:
@@ -383,7 +388,7 @@ class Phase2CraftRunner(TrainerRunner):
             return
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         payload_extra = {
-            "ema_state": ema.state_dict(),
+            "ema_state": ema.state_dict() if ema is not None else None,
             "scheduler": scheduler.state_dict(),
             "best_metric": state.best_metric,
             "best_metric_name": state.best_metric_name,
@@ -413,7 +418,7 @@ class Phase2CraftRunner(TrainerRunner):
         self,
         kind: str,
         model: DetectorModel,
-        ema: ExponentialMovingAverage,
+        ema: ExponentialMovingAverage | None,
         config: Any,
         device: torch.device,
         state: TrainLoopState,
@@ -427,9 +432,10 @@ class Phase2CraftRunner(TrainerRunner):
             samples = samples[:max_samples]
         evaluator = PolygonIoUEvaluator()
         model.eval()
-        ema.store(model)
-        ema.copy_to(model)
         try:
+            if ema is not None:
+                ema.store(model)
+                ema.copy_to(model)
             metrics = evaluate_samples(
                 model,
                 samples,
@@ -439,7 +445,8 @@ class Phase2CraftRunner(TrainerRunner):
                 evaluator=evaluator,
             )
         finally:
-            ema.restore(model)
+            if ema is not None:
+                ema.restore(model)
             model.train()
 
         state.history.append(
@@ -533,8 +540,10 @@ class Phase2CraftRunner(TrainerRunner):
         )
         amp_enabled = bool(config.train.amp) and device.type == "cuda"
         scaler = torch.cuda.amp.GradScaler(enabled=amp_enabled)
-        ema = ExponentialMovingAverage(decay=float(config.train.ema_decay))
-        ema.initialize(model)
+        ema = None
+        if self._use_ema(config):
+            ema = ExponentialMovingAverage(decay=float(config.train.ema_decay))
+            ema.initialize(model)
 
         state = TrainLoopState(
             best_metric_name=str(config.train.get("selection_metric", "hmean"))
@@ -553,7 +562,7 @@ class Phase2CraftRunner(TrainerRunner):
                 scaler.load_state_dict(checkpoint["scaler"])
             if checkpoint.get("scheduler") is not None:
                 scheduler.load_state_dict(checkpoint["scheduler"])
-            if checkpoint.get("ema_state") is not None:
+            if ema is not None and checkpoint.get("ema_state") is not None:
                 ema.load_state_dict(checkpoint["ema_state"])
             state.step = int(checkpoint_step(checkpoint) or 0)
             state.best_metric = checkpoint.get("best_metric")
@@ -654,7 +663,8 @@ class Phase2CraftRunner(TrainerRunner):
                 optimizer.step()
 
             scheduler.step()
-            ema.update(model)
+            if ema is not None:
+                ema.update(model)
             state.step += 1
 
             if save_every_n_steps > 0 and state.step % save_every_n_steps == 0:

@@ -40,6 +40,18 @@ class PolygonIoUEvaluator:
     def evaluate_image(
         self, gt: list[dict[str, Any]], pred: list[dict[str, Any]]
     ) -> dict[str, Any]:
+        def safe_polygon(points: Any) -> Polygon | None:
+            points_array = np.asarray(points, dtype=np.float32)
+            if points_array.ndim != 2 or points_array.shape[0] < 3 or points_array.shape[1] != 2:
+                return None
+            try:
+                polygon = Polygon(points_array)
+            except (TypeError, ValueError):
+                return None
+            if not polygon.is_valid or not polygon.is_simple:
+                return None
+            return polygon
+
         def polygon_intersection(p_d: Any, p_g: Any) -> float:
             return Polygon(p_d).intersection(Polygon(p_g)).area
 
@@ -65,7 +77,8 @@ class PolygonIoUEvaluator:
         for sample_gt in gt:
             points = sample_gt["points"]
             dont_care = sample_gt["ignore"]
-            if not Polygon(points).is_valid or not Polygon(points).is_simple:
+            polygon = safe_polygon(points)
+            if polygon is None:
                 continue
             gt_polygons.append(points)
             gt_pol_points.append(points)
@@ -81,7 +94,8 @@ class PolygonIoUEvaluator:
 
         for sample_pred in pred:
             points = sample_pred["points"]
-            if not Polygon(points).is_valid or not Polygon(points).is_simple:
+            polygon = safe_polygon(points)
+            if polygon is None:
                 continue
 
             det_polygons.append(points)
@@ -90,7 +104,7 @@ class PolygonIoUEvaluator:
                 for dont_care_index in gt_dont_care_indices:
                     dont_care_polygon = gt_polygons[dont_care_index]
                     intersected_area = polygon_intersection(dont_care_polygon, points)
-                    pd_dimensions = Polygon(points).area
+                    pd_dimensions = polygon.area
                     precision = (
                         0 if pd_dimensions == 0 else intersected_area / pd_dimensions
                     )

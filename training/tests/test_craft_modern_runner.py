@@ -157,6 +157,7 @@ def _base_config_dict() -> dict:
             "no_decay_on_bias_and_norm": True,
             "warmup_steps": 1,
             "min_lr_ratio": 0.1,
+            "use_ema": True,
             "ema_decay": 0.99,
             "grad_clip_norm": 1.0,
             "gradient_accumulation_steps": 1,
@@ -209,6 +210,15 @@ def _base_config() -> ConfigNode:
 
 
 class CraftModernRunnerTests(unittest.TestCase):
+    def test_use_ema_helper_prefers_explicit_flag(self) -> None:
+        runner = Phase2CraftRunner()
+        config = _base_config()
+        self.assertTrue(runner._use_ema(config))
+        raw = _base_config_dict()
+        raw["train"]["use_ema"] = False
+        config = ConfigNode(raw)
+        self.assertFalse(runner._use_ema(config))
+
     def test_parameter_groups_apply_scales_and_no_decay(self) -> None:
         runner = Phase2CraftRunner()
         model = _RunnerDummyModel()
@@ -274,6 +284,29 @@ class CraftModernRunnerTests(unittest.TestCase):
                 (tmp / "config_snapshot.json").read_text(encoding="utf-8")
             )
             self.assertEqual(config_snapshot["train"]["seed"], 1337)
+
+    def test_runner_completes_fit_without_ema(self) -> None:
+        runner = Phase2CraftRunner()
+        model = _RunnerDummyModel()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            raw = _base_config_dict()
+            raw["train"]["use_ema"] = False
+            raw["train"]["last_checkpoint_path"] = str(tmp / "last.pth")
+            raw["train"]["run_metadata_path"] = str(tmp / "run_metadata.json")
+            raw["train"]["config_snapshot_path"] = str(tmp / "config_snapshot.json")
+            config = ConfigNode(raw)
+
+            with patch.object(
+                Phase2CraftRunner,
+                "_build_adapter",
+                return_value=_FakeAdapter(),
+            ):
+                result = runner.fit(model, config)
+
+            self.assertEqual(result["step"], 4)
+            payload = torch.load(tmp / "last.pth", map_location="cpu")
+            self.assertIsNone(payload.get("ema_state"))
 
     def test_periodic_checkpoint_updates_last_without_step_snapshots_by_default(
         self,

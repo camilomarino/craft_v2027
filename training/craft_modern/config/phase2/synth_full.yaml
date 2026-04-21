@@ -28,14 +28,15 @@ train:
   no_decay_on_bias_and_norm: true
   warmup_steps: 1000
   min_lr_ratio: 0.05
+  use_ema: false
   ema_decay: 0.999
   grad_clip_norm: 5.0
   gradient_accumulation_steps: 1
   max_steps: 50000
   seed: 1337
-  deterministic: true
-  deterministic_warn_only: true
-  cudnn_benchmark: false
+  deterministic: false
+  deterministic_warn_only: false
+  cudnn_benchmark: true
   criterion: "maploss_v3"
   neg_rto: 1.0
   n_min_neg: 1000
@@ -51,7 +52,7 @@ train:
   save_checkpoint_path: "${TRAINING_ROOT}/exp/phase2/synth_full/last_checkpoint.pth"
   last_checkpoint_path: "${TRAINING_ROOT}/exp/phase2/synth_full/last_checkpoint.pth"
   best_checkpoint_path: "${TRAINING_ROOT}/exp/phase2/synth_full/best_checkpoint.pth"
-  save_every_n_steps: 1000
+  save_every_n_steps: 5000
   keep_step_checkpoints: false
   history_path: "${TRAINING_ROOT}/exp/phase2/synth_full/history.json"
   run_metadata_path: "${TRAINING_ROOT}/exp/phase2/synth_full/run_metadata.json"
@@ -102,17 +103,17 @@ data:
       hue: 0.2
 
 eval:
-  enabled: true
+  enabled: false
   dataset_name: "icdar2015"
   root: "${ICDAR2015_ROOT}/"
   split: "test"
   canvas_size: 2240
   mag_ratio: 1.75
   fast:
-    enabled: true
+    enabled: false
     interval: 2500
     max_samples: 100
   full:
-    enabled: true
+    enabled: false
     interval: 10000
     max_samples: 500
