@@ -1,0 +1,97 @@
+mode: "weak_supervision"
+data_root_dir: "${ICDAR2015_ROOT}/"
+results_dir: "${TRAINING_ROOT}/exp/"
+score_gt_dir: null
+vis_test_dir: "${TRAINING_ROOT}/vis_result/"
+wandb_opt: false
+
+train:
+  backbone: "vgg"
+  ckpt_path: null
+  batch_size: 5
+  num_workers: 0
+  lr: 0.0001
+  lr_decay: 7500
+  gamma: 0.2
+  weight_decay: 0.00001
+  end_iter: 25000
+  st_iter: 0
+  eval_interval: 1000
+  loss: 2
+  amp: false
+  neg_rto: 0.3
+  n_min_neg: 5000
+  use_synthtext: false
+  synth_ratio: 5
+  synth_data_dir: "${SYNTHTEXT_ROOT}/"
+  real_dataset: "custom"
+  data:
+    output_size: 768
+    mean: [0.485, 0.456, 0.406]
+    variance: [0.229, 0.224, 0.225]
+    gauss_init_size: 200
+    gauss_sigma: 40
+    enlarge_region: [0.5, 0.5]
+    enlarge_affinity: [0.5, 0.5]
+    vis_opt: false
+    pseudo_vis_opt: false
+    syn_sample: -1
+    custom_sample: -1
+    do_not_care_label: ["###", ""]
+    watershed:
+      version: "skimage"
+      sure_fg_th: 0.75
+      sure_bg_th: 0.05
+    syn_aug:
+      random_scale:
+        option: false
+        range: [1.0, 1.5, 2.0]
+      random_rotate:
+        option: false
+        max_angle: 20
+      random_crop:
+        option: true
+        version: "random_resize_crop_synth"
+      random_horizontal_flip:
+        option: false
+      random_colorjitter:
+        option: true
+        brightness: 0.2
+        contrast: 0.2
+        saturation: 0.2
+        hue: 0.2
+    custom_aug:
+      random_scale:
+        option: false
+        range: [1.0, 1.5, 2.0]
+      random_rotate:
+        option: true
+        max_angle: 20
+      random_crop:
+        option: true
+        version: "random_resize_crop"
+        scale: [0.03, 0.4]
+        ratio: [0.75, 1.33]
+        rnd_threshold: 1.0
+      random_horizontal_flip:
+        option: true
+      random_colorjitter:
+        option: true
+        brightness: 0.2
+        contrast: 0.2
+        saturation: 0.2
+        hue: 0.2
+
+test:
+  trained_model: "/tmp/craft_mlt_25k.pth"
+  custom_data:
+    test_set_size: 500
+    test_data_dir: "${ICDAR2015_ROOT}/"
+    text_threshold: 0.7
+    link_threshold: 0.4
+    low_text: 0.4
+    cuda: true
+    canvas_size: 1280
+    mag_ratio: 1.5
+    poly: false
+    vis_opt: false

@@ -2,6 +2,7 @@
 
 import argparse
 import os
+from typing import Any
 
 import cv2
 import numpy as np
@@ -23,6 +24,23 @@ from training.common import (
     load_eval_samples,
     load_model_for_eval,
 )
+
+
+def _apply_craft_eval_postprocess(
+    model: Any,
+    config: ConfigNode,
+) -> None:
+    current = getattr(model, "postprocess_config", None)
+    if current is None:
+        return
+    output_stride = int(getattr(current, "output_stride", 2))
+    model.postprocess_config = type(current)(
+        text_threshold=float(config.text_threshold),
+        link_threshold=float(config.link_threshold),
+        low_text=float(config.low_text),
+        poly=bool(config.poly),
+        output_stride=output_stride,
+    )
 
 
 def save_result_synth(img_file, img, pre_output, pre_box, gt_box=None, result_dir=""):
@@ -247,7 +265,15 @@ def main_eval(model_path, backbone, config, evaluator, result_dir, buffer, model
             cudnn.benchmark = False
 
     else:
-        if backbone == "vgg" and not isinstance(model, CraftBaseModel):
+        is_craft_base_model = (
+            getattr(model, "model_name", None) == "craft_base"
+            and hasattr(model, "postprocess_config")
+        )
+        if (
+            backbone == "vgg"
+            and not is_craft_base_model
+            and not isinstance(model, CraftBaseModel)
+        ):
             inference_model = CraftBaseModel(pretrained=False, net=model)
         if buffer is not None:
             assert all(
@@ -266,6 +292,12 @@ def main_eval(model_path, backbone, config, evaluator, result_dir, buffer, model
             piece_samples = total_samples[
                 gpu_idx * slice_idx : (gpu_idx + 1) * slice_idx
             ]
+
+    if (
+        getattr(inference_model, "model_name", None) == "craft_base"
+        and hasattr(inference_model, "postprocess_config")
+    ):
+        _apply_craft_eval_postprocess(inference_model, config)
 
     inference_model.eval()
     device = f"cuda:{gpu_idx}" if config.cuda else "cpu"

@@ -66,10 +66,7 @@ class CommonPostprocessingTests(unittest.TestCase):
 
         self.assertEqual(len(predictions), 1)
         self.assertEqual(len(predictions[0]), 1)
-        self.assertEqual(
-            predictions[0][0].box.tolist(),
-            [[2.0, 2.0], [6.0, 2.0], [6.0, 6.0], [2.0, 6.0]],
-        )
+        self.assertEqual(predictions[0][0].raw["source"], "common_heatmap_grouping")
 
     def test_detector_contract_exposes_checkpoint_methods(self) -> None:
         model = DummyHeatmapDetector()

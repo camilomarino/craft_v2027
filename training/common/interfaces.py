@@ -176,9 +176,19 @@ class DetectorModel(nn.Module, ABC):
 
         grouped: list[list[WordBoxPrediction]] = []
         for sample_index in range(char_heatmap.shape[0]):
+            heatmap_height = int(
+                batch.metadata[sample_index].get("heatmap_height", char_heatmap.shape[-2])
+            ) if sample_index < len(batch.metadata) and isinstance(batch.metadata[sample_index], dict) else int(char_heatmap.shape[-2])
+            heatmap_width = int(
+                batch.metadata[sample_index].get("heatmap_width", char_heatmap.shape[-1])
+            ) if sample_index < len(batch.metadata) and isinstance(batch.metadata[sample_index], dict) else int(char_heatmap.shape[-1])
             sample_predictions = group_word_boxes_from_heatmaps(
-                char_heatmap[sample_index, 0].astype("float32"),
-                affinity_heatmap[sample_index, 0].astype("float32"),
+                char_heatmap[sample_index, 0].astype("float32")[
+                    :heatmap_height, :heatmap_width
+                ],
+                affinity_heatmap[sample_index, 0].astype("float32")[
+                    :heatmap_height, :heatmap_width
+                ],
                 config=config,
                 sample_index=sample_index,
             )

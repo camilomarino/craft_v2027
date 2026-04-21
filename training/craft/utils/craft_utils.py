@@ -5,6 +5,7 @@ import torch
 import cv2
 import math
 import numpy as np
+from scipy import ndimage
 from data import imgproc
 
 """ auxilary functions """
@@ -33,25 +34,29 @@ def getDetBoxes_core(textmap, linkmap, text_threshold, link_threshold, low_text)
     ret, link_score = cv2.threshold(linkmap, link_threshold, 1, 0)
 
     text_score_comb = np.clip(text_score + link_score, 0, 1)
-    nLabels, labels, stats, centroids = \
-        cv2.connectedComponentsWithStats(text_score_comb.astype(np.uint8), connectivity=4)
+    labels, nLabels = ndimage.label(text_score_comb.astype(np.uint8))
 
     det = []
     mapper = []
-    for k in range(1,nLabels):
+    for k in range(1, nLabels + 1):
+        component_mask = labels == k
         # size filtering
-        size = stats[k, cv2.CC_STAT_AREA]
-        if size < 10: continue
+        size = int(component_mask.sum())
+        if size < 10:
+            continue
 
         # thresholding
-        if np.max(textmap[labels==k]) < text_threshold: continue
+        if np.max(textmap[component_mask]) < text_threshold:
+            continue
 
         # make segmentation map
         segmap = np.zeros(textmap.shape, dtype=np.uint8)
-        segmap[labels==k] = 255
+        segmap[component_mask] = 255
         segmap[np.logical_and(link_score==1, text_score==0)] = 0   # remove link area
-        x, y = stats[k, cv2.CC_STAT_LEFT], stats[k, cv2.CC_STAT_TOP]
-        w, h = stats[k, cv2.CC_STAT_WIDTH], stats[k, cv2.CC_STAT_HEIGHT]
+        ys, xs = np.where(component_mask)
+        x, y = int(xs.min()), int(ys.min())
+        w = int(xs.max()) - x + 1
+        h = int(ys.max()) - y + 1
         niter = int(math.sqrt(size * min(w, h) / (w * h)) * 2)
         sx, ex, sy, ey = x - niter, x + w + niter + 1, y - niter, y + h + niter + 1
         # boundary check

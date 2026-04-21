@@ -23,6 +23,7 @@ class CommonModelLoaderTests(unittest.TestCase):
         model = build_model_from_family("craft_base", config)
         self.assertIsInstance(model, DetectorModel)
         self.assertEqual(model.model_name, "craft_base")
+        self.assertEqual(model.postprocess_config.text_threshold, 0.75)
 
     def test_build_model_from_family_returns_craft_phase2(self) -> None:
         config = ConfigNode(load_config("phase2/synth_smoke"))

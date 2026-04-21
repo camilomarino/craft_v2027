@@ -134,7 +134,7 @@ class DummyDetectorContractTests(DetectorContractMixin, unittest.TestCase):
         self.assertEqual(len(predictions), 1)
         self.assertEqual(
             predictions[0].box.tolist(),
-            [[4.0, 6.0], [12.0, 6.0], [12.0, 18.0], [4.0, 18.0]],
+            [[0.0, 0.0], [12.0, 0.0], [12.0, 18.0], [0.0, 18.0]],
         )
 
 

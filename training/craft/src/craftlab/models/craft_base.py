@@ -19,7 +19,6 @@ from training.common.interfaces import (
     EvalImageInfo,
     ModelBatch,
     ModelOutputs,
-    WordBoxPrediction,
 )
 
 from ..paths import training_root
@@ -164,7 +163,15 @@ class CraftBaseModel(DetectorModel):
         if device is not None:
             x = x.to(device)
         return (
-            ModelBatch(images=x),
+            ModelBatch(
+                images=x,
+                metadata=[
+                    {
+                        "heatmap_height": int(size_heatmap[0]),
+                        "heatmap_width": int(size_heatmap[1]),
+                    }
+                ],
+            ),
             EvalImageInfo(
                 ratio_w=ratio_w,
                 ratio_h=ratio_h,

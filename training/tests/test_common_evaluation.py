@@ -19,6 +19,7 @@ from training.common.interfaces import (
     EvalImageInfo,
     ModelBatch,
     ModelOutputs,
+    WordBoxPrediction,
 )
 from training.common.postprocessing import HeatmapWordPostprocessConfig
 
@@ -66,6 +67,20 @@ class DummyEvalDetector(DetectorModel):
             ),
         )
 
+    def predict_word_boxes(self, outputs: ModelOutputs, batch: ModelBatch):
+        outputs.word_boxes = [
+            [
+                WordBoxPrediction(
+                    box=np.array(
+                        [[2, 2], [6, 2], [6, 6], [2, 6]], dtype=np.float32
+                    ),
+                    score=0.9,
+                    raw={"source": "test_exact_box"},
+                )
+            ]
+        ]
+        return outputs.word_boxes
+
     def load_from_checkpoint(
         self, path: str | Path, map_location=None, strict: bool = True
     ):
@@ -100,6 +115,34 @@ class CommonEvaluationTests(unittest.TestCase):
                         text="###",
                         ignore=False,
                     )
+                ],
+            )
+            metrics = evaluate_samples(
+                model, [sample], device="cpu", evaluator=PolygonIoUEvaluator()
+            )
+        self.assertAlmostEqual(metrics["hmean"], 1.0)
+
+    def test_evaluate_samples_skips_degenerate_ground_truth_annotations(self) -> None:
+        model = DummyEvalDetector()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            image_path = Path(tmpdir) / "sample.png"
+            image = np.zeros((8, 8, 3), dtype=np.uint8)
+            cv2.imwrite(str(image_path), image)
+            sample = EvalSample(
+                image_path=image_path,
+                annotations=[
+                    EvalAnnotation(
+                        points=np.array([[2, 2]], dtype=np.float32),
+                        text="#",
+                        ignore=True,
+                    ),
+                    EvalAnnotation(
+                        points=np.array(
+                            [[2, 2], [6, 2], [6, 6], [2, 6]], dtype=np.float32
+                        ),
+                        text="###",
+                        ignore=False,
+                    ),
                 ],
             )
             metrics = evaluate_samples(
