@@ -43,6 +43,10 @@ class CraftModernConfigTests(unittest.TestCase):
         self.assertTrue(config.train.use_ema)
         self.assertEqual(config.train.batch_size, 16)
         self.assertEqual(config.train.num_workers, 0)
+        self.assertEqual(config.train.real_num_workers, 4)
+        self.assertEqual(config.train.synth_num_workers, 8)
+        self.assertTrue(config.train.persistent_workers)
+        self.assertEqual(config.train.prefetch_factor, 1)
         self.assertTrue(config.train.shuffle)
         self.assertFalse(config.train.deterministic)
         self.assertFalse(config.train.deterministic_warn_only)
@@ -60,6 +64,11 @@ class CraftModernConfigTests(unittest.TestCase):
         self.assertEqual(config.data.image_aug.gaussian_noise_std, 0.0)
         self.assertEqual(config.data.image_aug.avg_blur_kernel, 0)
         self.assertEqual(config.data.image_aug.downscale_factor, 1.0)
+        self.assertTrue(config.data.pseudo_cache.enabled)
+        self.assertIn(
+            "/training/craft_modern/exp/phase2/icdar2015_full/pseudo_cache",
+            config.data.pseudo_cache.cache_dir,
+        )
         self.assertIn("/data/raw/synthtext/SynthText", config.data.synthtext.root)
         self.assertIn(
             "/training/craft/exp/baseline/syn_train_baseline/CRAFT_clr_amp_50000.pth",

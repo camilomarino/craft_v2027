@@ -283,6 +283,8 @@ class Phase2CraftRunner(TrainerRunner):
         *,
         dataset: Any | None,
         device: torch.device,
+        config: Any,
+        block_until_ready: bool = False,
     ) -> bool:
         if teacher is None:
             return False
@@ -292,18 +294,33 @@ class Phase2CraftRunner(TrainerRunner):
         teacher.eval()
         for parameter in teacher.parameters():
             parameter.requires_grad_(False)
-        if dataset is not None and hasattr(dataset, "update_model"):
-            dataset.update_model(teacher)
-            if hasattr(dataset, "update_device"):
-                dataset.update_device(device.index if device.index is not None else 0)
+        if dataset is not None:
+            if hasattr(dataset, "synchronize_teacher"):
+                message = dataset.synchronize_teacher(
+                    teacher,
+                    device,
+                    wait=block_until_ready,
+                )
+                if message:
+                    self._log_event(config, message)
+            elif hasattr(dataset, "update_model"):
+                dataset.update_model(teacher)
+                if hasattr(dataset, "update_device"):
+                    dataset.update_device(device.index if device.index is not None else 0)
         return True
+
+    def _train_loader_num_workers(self, config: Any) -> int:
+        return int(config.train.get("real_num_workers", config.train.num_workers))
+
+    def _synth_loader_num_workers(self, config: Any) -> int:
+        return int(config.train.get("synth_num_workers", config.train.num_workers))
 
     def _make_loader(self, adapter: Any, config: Any) -> DataLoader:
         dataset = adapter.build_train_dataset(config)
         loader_kwargs = {
             "batch_size": int(config.train.batch_size),
             "shuffle": bool(config.train.get("shuffle", True)),
-            "num_workers": int(config.train.num_workers),
+            "num_workers": self._train_loader_num_workers(config),
             "pin_memory": bool(config.train.get("pin_memory", False)),
             "drop_last": bool(config.train.get("drop_last", False)),
             "collate_fn": adapter.collate_batch,
@@ -332,7 +349,7 @@ class Phase2CraftRunner(TrainerRunner):
         loader_kwargs = {
             "batch_size": synth_batch_size,
             "shuffle": bool(config.train.get("shuffle", True)),
-            "num_workers": int(config.train.num_workers),
+            "num_workers": self._synth_loader_num_workers(config),
             "pin_memory": bool(config.train.get("pin_memory", False)),
             "drop_last": True,
             "collate_fn": build_dense_heatmap_batch,
@@ -349,6 +366,13 @@ class Phase2CraftRunner(TrainerRunner):
             synth_dataset,
             **loader_kwargs,
         )
+
+    def _close_dataset(self, dataset: Any | None) -> None:
+        if dataset is None:
+            return
+        target = getattr(dataset, "legacy_dataset", dataset)
+        if hasattr(target, "close"):
+            target.close()
 
     def _merge_batches(self, *batches: ModelBatch) -> ModelBatch:
         valid_batches = [batch for batch in batches if batch is not None]
@@ -845,13 +869,22 @@ class Phase2CraftRunner(TrainerRunner):
                     ema,
                     dataset=loader.dataset,
                     device=device,
+                    config=config,
+                    block_until_ready=True,
                 )
                 self._log_event(
                     config,
                     "teacher synchronized "
                     f"step={state.step} interval={teacher_refresh_interval}",
                 )
-                if teacher_refresh_interval > 0 and int(config.train.num_workers) > 0:
+                if (
+                    teacher_refresh_interval > 0
+                    and self._train_loader_num_workers(config) > 0
+                    and not hasattr(
+                        getattr(loader.dataset, "legacy_dataset", loader.dataset),
+                        "synchronize_teacher",
+                    )
+                ):
                     self._log_event(
                         config,
                         "warning teacher refresh with num_workers>0 may not propagate "
@@ -946,6 +979,7 @@ class Phase2CraftRunner(TrainerRunner):
                         ema,
                         dataset=loader.dataset,
                         device=device,
+                        config=config,
                     )
                     if teacher_refreshed:
                         self._log_event(
@@ -1099,6 +1133,11 @@ class Phase2CraftRunner(TrainerRunner):
                 f"error_message={exc}",
             )
             raise
+        finally:
+            self._close_dataset(getattr(locals().get("loader", None), "dataset", None))
+            self._close_dataset(
+                getattr(locals().get("synth_loader", None), "dataset", None)
+            )
 
     def resume(
         self, model: DetectorModel, checkpoint_path: str, config: Any

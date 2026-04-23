@@ -17,8 +17,12 @@ train:
   device: "cuda:0"
   batch_size: 16
   num_workers: 0
+  real_num_workers: 4
+  synth_num_workers: 8
   shuffle: true
   pin_memory: false
+  persistent_workers: true
+  prefetch_factor: 1
   drop_last: false
   amp: true
   lr: 0.0001
@@ -87,6 +91,12 @@ data:
   pseudo_vis_opt: false
   sample: -1
   do_not_care_label: ["###", ""]
+  pseudo_cache:
+    enabled: true
+    cache_dir: "${TRAINING_ROOT}/exp/phase2/icdar2015_full/pseudo_cache"
+    refresh_device: "cuda:0"
+    prefill_before_training: true
+    async_updates: true
   image_aug:
     gaussian_noise_std: 0.0
     avg_blur_kernel: 0

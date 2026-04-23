@@ -11,6 +11,7 @@ from torch.utils.data import Dataset
 
 from training.common import load_icdar2015_eval_samples
 from training.common.interfaces import DatasetAdapter, DetectionTarget, ModelBatch
+from training.craft_modern.datasets.async_icdar import AsyncPseudoLabelIcdarDataset
 from training.craft_modern.paths import craft_root
 
 _CRAFT_ROOT = craft_root()
@@ -142,17 +143,22 @@ def build_synthtext_train_dataset(
 
 def build_icdar2015_train_dataset(config: Any) -> Dataset:
     data = config.data
-    legacy_dataset = CustomDataset(
-        data_dir=data.root,
-        aug=data.aug,
-        vis_test_dir=config.runtime.vis_test_dir,
-        vis_opt=data.vis_opt,
-        sample=data.sample,
-        watershed_param=data.watershed,
-        pseudo_vis_opt=data.pseudo_vis_opt,
-        do_not_care_label=data.do_not_care_label,
+    dataset_cls = CustomDataset
+    dataset_kwargs = {
+        "data_dir": data.root,
+        "aug": data.aug,
+        "vis_test_dir": config.runtime.vis_test_dir,
+        "vis_opt": data.vis_opt,
+        "sample": data.sample,
+        "watershed_param": data.watershed,
+        "pseudo_vis_opt": data.pseudo_vis_opt,
+        "do_not_care_label": data.do_not_care_label,
         **_shared_dataset_kwargs(data),
-    )
+    }
+    if bool(getattr(getattr(data, "pseudo_cache", {}), "enabled", False)):
+        dataset_cls = AsyncPseudoLabelIcdarDataset
+        dataset_kwargs["pseudo_cache"] = data.pseudo_cache
+    legacy_dataset = dataset_cls(**dataset_kwargs)
     return LegacyCraftTrainDataset(
         legacy_dataset,
         dataset_name="icdar2015",

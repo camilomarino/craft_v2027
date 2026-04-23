@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import tempfile
 import unittest
+from copy import deepcopy
 from pathlib import Path
 from unittest.mock import patch
 
@@ -163,9 +164,27 @@ class _TeacherAwareDataset:
         self.device_updates.append(gpu)
 
 
+class _SyncAwareDataset(_TeacherAwareDataset):
+    def __init__(self) -> None:
+        super().__init__()
+        self.sync_wait_flags: list[bool] = []
+
+    def synchronize_teacher(self, net, device, *, wait: bool) -> str:
+        self.sync_wait_flags.append(wait)
+        return f"sync wait={wait}"
+
+
 class _TeacherAwareAdapter(_FakeAdapter):
     def __init__(self) -> None:
         self.dataset = _TeacherAwareDataset()
+
+    def build_train_dataset(self, config):
+        return self.dataset
+
+
+class _SyncAwareAdapter(_FakeAdapter):
+    def __init__(self) -> None:
+        self.dataset = _SyncAwareDataset()
 
     def build_train_dataset(self, config):
         return self.dataset
@@ -255,6 +274,26 @@ class CraftModernRunnerTests(unittest.TestCase):
         raw["train"]["use_ema"] = False
         config = ConfigNode(raw)
         self.assertFalse(runner._use_ema(config))
+
+    def test_refresh_teacher_can_prefill_async_dataset(self) -> None:
+        runner = Phase2CraftRunner()
+        config = _base_config()
+        teacher = _RunnerDummyModel()
+        model = deepcopy(teacher)
+        dataset = _SyncAwareDataset()
+
+        refreshed = runner._refresh_teacher(
+            teacher,
+            model,
+            None,
+            dataset=dataset,
+            device=torch.device("cpu"),
+            config=config,
+            block_until_ready=True,
+        )
+
+        self.assertTrue(refreshed)
+        self.assertEqual(dataset.sync_wait_flags, [True])
 
     def test_parameter_groups_apply_scales_and_no_decay(self) -> None:
         runner = Phase2CraftRunner()

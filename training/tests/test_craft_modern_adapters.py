@@ -110,6 +110,42 @@ class CraftModernAdapterTests(unittest.TestCase):
         sample = dataset[0]
         self.assertEqual(sample["image"].shape, (3, 8, 8))
 
+    def test_build_icdar_dataset_uses_async_cache_dataset_when_enabled(self) -> None:
+        config = ConfigNode(
+            {
+                "runtime": {"vis_test_dir": "/tmp"},
+                "data": {
+                    "output_size": 768,
+                    "root": "/dataset",
+                    "saved_gt_dir": None,
+                    "mean": [0.1, 0.2, 0.3],
+                    "variance": [0.1, 0.2, 0.3],
+                    "gauss_init_size": 200,
+                    "gauss_sigma": 40,
+                    "enlarge_region": [0.5, 0.5],
+                    "enlarge_affinity": [0.5, 0.5],
+                    "aug": {"random_scale": {"option": False}},
+                    "vis_opt": False,
+                    "sample": 2,
+                    "pseudo_vis_opt": False,
+                    "watershed": {"version": "skimage"},
+                    "do_not_care_label": ["###", ""],
+                    "pseudo_cache": {
+                        "enabled": True,
+                        "cache_dir": "/tmp/pseudo-cache",
+                        "refresh_device": "cpu",
+                    },
+                },
+            }
+        )
+        with patch(
+            "training.craft_modern.datasets.adapters.AsyncPseudoLabelIcdarDataset",
+            return_value=_FakeLegacyDataset(),
+        ) as async_dataset:
+            dataset = Icdar2015Adapter().build_train_dataset(config)
+        async_dataset.assert_called_once()
+        self.assertEqual(len(dataset), 2)
+
     def test_load_icdar_eval_samples_parses_ignore_flags(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
