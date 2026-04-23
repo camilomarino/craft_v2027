@@ -3,6 +3,8 @@ from __future__ import annotations
 import argparse
 import json
 
+import torch
+
 from training.common import (
     PolygonIoUEvaluator,
     evaluate_samples,
@@ -21,12 +23,14 @@ def main() -> int:
     args = parser.parse_args()
 
     config = ConfigNode(load_config(args.yaml))
+    device = torch.device(config.train.device)
     model = load_model_for_eval(
         "craft_phase2",
         config=config,
         checkpoint_path=args.checkpoint,
-        map_location=config.train.device,
+        map_location=device,
         strict=bool(config.train.get("strict_checkpoint_load", True)),
+        device=device,
     )
     samples = load_eval_samples(
         str(config.eval.dataset_name),
@@ -36,7 +40,7 @@ def main() -> int:
     metrics = evaluate_samples(
         model,
         samples,
-        device=config.train.device,
+        device=device,
         canvas_size=int(config.eval.canvas_size),
         mag_ratio=float(config.eval.mag_ratio),
         evaluator=PolygonIoUEvaluator(),

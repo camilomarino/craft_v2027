@@ -83,6 +83,12 @@ class PseudoCharBoxBuilder:
         if net.training:
             net.eval()
 
+        try:
+            model_device = next(net.parameters()).device
+        except StopIteration:
+            model_device = torch.device("cuda", gpu) if torch.cuda.is_available() else torch.device("cpu")
+        amp_enabled = model_device.type == "cuda" and bool(getattr(net, "amp", False))
+
         with torch.no_grad():
             word_img_torch = torch.from_numpy(
                 imgproc.normalizeMeanVariance(
@@ -92,8 +98,14 @@ class PseudoCharBoxBuilder:
                 )
             )
             word_img_torch = word_img_torch.permute(2, 0, 1).unsqueeze(0)
-            word_img_torch = word_img_torch.type(torch.FloatTensor).cuda(gpu)
-            with torch.cuda.amp.autocast():
+            word_img_torch = word_img_torch.to(
+                device=model_device,
+                dtype=torch.float32,
+            )
+            with torch.autocast(
+                device_type=model_device.type,
+                enabled=amp_enabled,
+            ):
                 if hasattr(net, "forward_eval") and hasattr(net, "get_char_heatmap"):
                     outputs = net.forward_eval(ModelBatch(images=word_img_torch))
                     char_heatmap = net.get_char_heatmap(outputs)

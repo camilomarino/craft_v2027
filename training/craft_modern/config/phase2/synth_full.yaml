@@ -15,9 +15,9 @@ model:
 
 train:
   device: "cuda:0"
-  batch_size: 1
-  num_workers: 0
-  shuffle: false
+  batch_size: 12
+  num_workers: 2
+  shuffle: true
   pin_memory: false
   drop_last: true
   amp: true
@@ -28,7 +28,7 @@ train:
   no_decay_on_bias_and_norm: true
   warmup_steps: 1000
   min_lr_ratio: 0.05
-  use_ema: false
+  use_ema: true
   ema_decay: 0.999
   grad_clip_norm: 5.0
   gradient_accumulation_steps: 1
@@ -103,17 +103,17 @@ data:
       hue: 0.2
 
 eval:
-  enabled: false
+  enabled: true
   dataset_name: "icdar2015"
   root: "${ICDAR2015_ROOT}/"
   split: "test"
   canvas_size: 2240
   mag_ratio: 1.75
   fast:
-    enabled: false
+    enabled: true
     interval: 2500
     max_samples: 100
   full:
-    enabled: false
+    enabled: true
     interval: 10000
     max_samples: 500

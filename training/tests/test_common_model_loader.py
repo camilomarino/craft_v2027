@@ -4,6 +4,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import torch
+
 from training.common import build_model_from_family, load_model_for_eval
 from training.common.interfaces import DetectorModel
 from training.craft.src.craftlab.models import CraftBaseModel
@@ -52,3 +54,57 @@ class CommonModelLoaderTests(unittest.TestCase):
             )
         self.assertIsInstance(restored, DetectorModel)
         self.assertEqual(restored.model_name, "craft_base")
+
+    def test_load_model_for_eval_moves_model_to_requested_device(self) -> None:
+        source = CraftBaseModel(pretrained=False)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            checkpoint_path = Path(tmpdir) / "craft_base_eval_device.pth"
+            source.save_checkpoint(checkpoint_path, step=1)
+            restored = load_model_for_eval(
+                "craft_base",
+                config=ConfigNode(
+                    {
+                        "text_threshold": 0.7,
+                        "link_threshold": 0.4,
+                        "low_text": 0.4,
+                        "poly": False,
+                    }
+                ),
+                checkpoint_path=str(checkpoint_path),
+                map_location="cpu",
+                strict=True,
+                device=torch.device("cpu"),
+            )
+        self.assertEqual(next(restored.parameters()).device.type, "cpu")
+
+    def test_load_model_for_eval_prefers_ema_shadow_when_present(self) -> None:
+        source = CraftBaseModel(pretrained=False)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            checkpoint_path = Path(tmpdir) / "craft_base_eval_ema.pth"
+            payload = {
+                "model": source.base_module().state_dict(),
+                "ema_state": {
+                    "decay": 0.999,
+                    "shadow": {
+                        name: torch.zeros_like(tensor)
+                        for name, tensor in source.state_dict().items()
+                    },
+                },
+            }
+            torch.save(payload, checkpoint_path)
+            restored = load_model_for_eval(
+                "craft_base",
+                config=ConfigNode(
+                    {
+                        "text_threshold": 0.7,
+                        "link_threshold": 0.4,
+                        "low_text": 0.4,
+                        "poly": False,
+                    }
+                ),
+                checkpoint_path=str(checkpoint_path),
+                map_location="cpu",
+                strict=True,
+            )
+        first_param = next(restored.parameters()).detach()
+        self.assertTrue(torch.count_nonzero(first_param) == 0)

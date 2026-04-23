@@ -13,6 +13,7 @@ from training.craft_modern.datasets.adapters import (
     Icdar2015Adapter,
     SynthTextAdapter,
     build_dense_heatmap_batch,
+    resolve_mixed_synthtext_data,
     load_icdar2015_eval_samples,
 )
 
@@ -140,3 +141,37 @@ class CraftModernAdapterTests(unittest.TestCase):
                     }
                 ]
             )
+
+    def test_resolve_mixed_synthtext_data_inherits_shared_defaults(self) -> None:
+        config = ConfigNode(
+            {
+                "data": {
+                    "dataset_name": "icdar2015",
+                    "root": "/icdar",
+                    "use_synthtext": True,
+                    "synth_ratio": 5,
+                    "saved_gt_dir": None,
+                    "output_size": 768,
+                    "mean": [0.1, 0.2, 0.3],
+                    "variance": [0.4, 0.5, 0.6],
+                    "gauss_init_size": 200,
+                    "gauss_sigma": 40,
+                    "enlarge_region": [0.5, 0.5],
+                    "enlarge_affinity": [0.5, 0.5],
+                    "aug": {"random_crop": {"version": "random_resize_crop"}},
+                    "synthtext": {
+                        "root": "/synth",
+                        "sample": 3,
+                        "aug": {"random_crop": {"version": "random_resize_crop_synth"}},
+                    },
+                }
+            }
+        )
+        synth_data = resolve_mixed_synthtext_data(config)
+        self.assertEqual(synth_data.root, "/synth")
+        self.assertEqual(synth_data.sample, 3)
+        self.assertEqual(synth_data.output_size, 768)
+        self.assertEqual(synth_data.variance, [0.4, 0.5, 0.6])
+        self.assertEqual(
+            synth_data.aug["random_crop"]["version"], "random_resize_crop_synth"
+        )

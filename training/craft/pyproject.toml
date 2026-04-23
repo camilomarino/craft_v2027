@@ -3,6 +3,21 @@ name = "craft-lab"
 version = "0.1.0"
 description = "Research-oriented CRAFT training baseline and roadmap."
 requires-python = ">=3.10"
+dependencies = [
+    "numpy==1.26.4",
+    "scipy==1.15.3",
+    "opencv-python==4.5.5.64",
+    "Pillow==9.3.0",
+    "PyYAML==6.0.1",
+    "scikit-image==0.22.0",
+    "Shapely==1.8.5.post1",
+    "packaging==25.0",
+    "torch==2.3.1",
+    "torchvision==0.18.1",
+    "typer==0.24.1",
+    "wandb==0.12.9",
+    "protobuf==3.20.3",
+]
 
 [project.scripts]
 craftlab = "craftlab.cli:main"

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import itertools
 import json
+import math
+import time
 import warnings
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -26,10 +28,21 @@ from training.common import (
     write_json_artifact,
 )
 from training.common.checkpoints import checkpoint_step, load_checkpoint
-from training.common.interfaces import DetectorModel, ModelOutputs, TrainerRunner
+from training.common.interfaces import (
+    DetectionTarget,
+    DetectorModel,
+    ModelBatch,
+    ModelOutputs,
+    TrainerRunner,
+)
 from training.craft.loss.mseloss import Maploss_v2, Maploss_v3
 from training.craft.src.craftlab.models.craft_base import CraftBaseModel
 from training.craft_modern.datasets import DATASET_ADAPTERS
+from training.craft_modern.datasets.adapters import (
+    build_dense_heatmap_batch,
+    build_synthtext_train_dataset,
+    resolve_mixed_synthtext_data,
+)
 
 
 @dataclass
@@ -84,6 +97,44 @@ class Phase2CraftRunner(TrainerRunner):
         if artifact_dir is None:
             return None
         return str(artifact_dir / default_name)
+
+    def _log_path(self, config: Any) -> str | None:
+        return self._artifact_path(
+            config,
+            "log_path",
+            default_name="train.log",
+        )
+
+    def _log_event(self, config: Any, message: str) -> None:
+        timestamp = timestamp_utc()
+        line = f"[{timestamp}] {message}"
+        print(line, flush=True)
+        log_path = self._log_path(config)
+        if not log_path:
+            return
+        Path(log_path).parent.mkdir(parents=True, exist_ok=True)
+        with open(log_path, "a", encoding="utf-8") as handle:
+            handle.write(f"{line}\n")
+
+    def _format_duration(self, total_seconds: float | None) -> str:
+        if total_seconds is None or not math.isfinite(total_seconds):
+            return "unknown"
+        total_seconds = max(int(total_seconds), 0)
+        hours, remainder = divmod(total_seconds, 3600)
+        minutes, seconds = divmod(remainder, 60)
+        if hours > 0:
+            return f"{hours:d}h{minutes:02d}m{seconds:02d}s"
+        return f"{minutes:d}m{seconds:02d}s"
+
+    def _step_checkpoint_path(self, path: str | None, step: int) -> str | None:
+        if not path:
+            return None
+        resolved = Path(path)
+        suffix = resolved.suffix or ".pth"
+        stem = resolved.stem
+        if f"step{step}" in stem:
+            return str(resolved)
+        return str(resolved.with_name(f"{stem}_step{step}{suffix}"))
 
     def _write_run_artifacts(
         self,
@@ -202,18 +253,100 @@ class Phase2CraftRunner(TrainerRunner):
         )
         teacher.to(device)
         teacher.eval()
+        for parameter in teacher.parameters():
+            parameter.requires_grad_(False)
         return teacher
+
+    def _refresh_teacher(
+        self,
+        teacher: CraftBaseModel | None,
+        model: DetectorModel,
+        ema: ExponentialMovingAverage | None,
+        *,
+        dataset: Any | None,
+        device: torch.device,
+    ) -> bool:
+        if teacher is None:
+            return False
+        state_dict = ema.shadow if ema is not None and ema.shadow else model.state_dict()
+        teacher.load_state_dict(state_dict, strict=False)
+        teacher.to(device)
+        teacher.eval()
+        for parameter in teacher.parameters():
+            parameter.requires_grad_(False)
+        if dataset is not None and hasattr(dataset, "update_model"):
+            dataset.update_model(teacher)
+            if hasattr(dataset, "update_device"):
+                dataset.update_device(device.index if device.index is not None else 0)
+        return True
 
     def _make_loader(self, adapter: Any, config: Any) -> DataLoader:
         dataset = adapter.build_train_dataset(config)
         return DataLoader(
             dataset,
             batch_size=int(config.train.batch_size),
-            shuffle=bool(config.train.get("shuffle", False)),
+            shuffle=bool(config.train.get("shuffle", True)),
             num_workers=int(config.train.num_workers),
             pin_memory=bool(config.train.get("pin_memory", False)),
             drop_last=bool(config.train.get("drop_last", False)),
             collate_fn=adapter.collate_batch,
+        )
+
+    def _make_mixed_synth_loader(self, config: Any) -> DataLoader | None:
+        synth_data = resolve_mixed_synthtext_data(config)
+        if synth_data is None:
+            return None
+
+        synth_dataset = build_synthtext_train_dataset(config, data=synth_data)
+        synth_ratio = max(int(config.data.get("synth_ratio", 1)), 1)
+        synth_batch_size = max(1, int(config.train.batch_size) // synth_ratio)
+        return DataLoader(
+            synth_dataset,
+            batch_size=synth_batch_size,
+            shuffle=bool(config.train.get("shuffle", True)),
+            num_workers=int(config.train.num_workers),
+            pin_memory=bool(config.train.get("pin_memory", False)),
+            drop_last=True,
+            collate_fn=build_dense_heatmap_batch,
+        )
+
+    def _merge_batches(self, *batches: ModelBatch) -> ModelBatch:
+        valid_batches = [batch for batch in batches if batch is not None]
+        if not valid_batches:
+            raise ValueError("At least one batch is required to build a training step.")
+        if len(valid_batches) == 1:
+            return valid_batches[0]
+
+        images = torch.cat([batch.images for batch in valid_batches], dim=0)
+        geometry: dict[str, torch.Tensor] = {}
+        labels: dict[str, torch.Tensor] = {}
+        masks: dict[str, torch.Tensor] = {}
+        for key in valid_batches[0].targets[0].geometry:
+            geometry[key] = torch.cat(
+                [batch.targets[0].geometry[key] for batch in valid_batches], dim=0
+            )
+        for key in valid_batches[0].targets[0].labels:
+            labels[key] = torch.cat(
+                [batch.targets[0].labels[key] for batch in valid_batches], dim=0
+            )
+        for key in valid_batches[0].targets[0].masks:
+            masks[key] = torch.cat(
+                [batch.targets[0].masks[key] for batch in valid_batches], dim=0
+            )
+
+        return ModelBatch(
+            images=images,
+            targets=[
+                DetectionTarget(
+                    geometry=geometry,
+                    labels=labels,
+                    masks=masks,
+                    metadata=dict(valid_batches[0].targets[0].metadata),
+                )
+            ],
+            metadata=list(
+                itertools.chain.from_iterable(batch.metadata for batch in valid_batches)
+            ),
         )
 
     def _parameter_groups(
@@ -414,6 +547,57 @@ class Phase2CraftRunner(TrainerRunner):
             extra=payload_extra,
         )
 
+    def _save_checkpoint_bundle(
+        self,
+        model: DetectorModel,
+        path: str | None,
+        *,
+        config: Any,
+        step: int,
+        optimizer: torch.optim.Optimizer,
+        scheduler: torch.optim.lr_scheduler.LambdaLR,
+        scaler: torch.cuda.amp.GradScaler,
+        amp_enabled: bool,
+        ema: ExponentialMovingAverage | None,
+        state: TrainLoopState,
+        extra: dict[str, Any] | None = None,
+        label: str,
+    ) -> None:
+        if not path:
+            return
+        self._save_runner_checkpoint(
+            model,
+            path,
+            config=config,
+            step=step,
+            optimizer=optimizer,
+            scheduler=scheduler,
+            scaler=scaler,
+            amp_enabled=amp_enabled,
+            ema=ema,
+            state=state,
+            extra=extra,
+        )
+        step_path = self._step_checkpoint_path(path, step)
+        if step_path is not None and step_path != path:
+            self._save_runner_checkpoint(
+                model,
+                step_path,
+                config=config,
+                step=step,
+                optimizer=optimizer,
+                scheduler=scheduler,
+                scaler=scaler,
+                amp_enabled=amp_enabled,
+                ema=ema,
+                state=state,
+                extra=extra,
+            )
+        self._log_event(
+            config,
+            f"checkpoint label={label} step={step} path={step_path or path}",
+        )
+
     def _run_validation(
         self,
         kind: str,
@@ -459,6 +643,14 @@ class Phase2CraftRunner(TrainerRunner):
                 learning_rate=float(optimizer.param_groups[0]["lr"]),
             )
         )
+        self._log_event(
+            config,
+            "eval "
+            f"kind={kind} step={state.step} "
+            f"precision={float(metrics['precision']):.4f} "
+            f"recall={float(metrics['recall']):.4f} "
+            f"hmean={float(metrics['hmean']):.4f}",
+        )
         return metrics
 
     def _update_best_and_early_stop(
@@ -491,9 +683,10 @@ class Phase2CraftRunner(TrainerRunner):
         return False
 
     def fit(self, model: DetectorModel, config: Any) -> dict[str, Any]:
-        dataset_name = str(config.data.dataset_name)
-        adapter = self._build_adapter(dataset_name)
         device = self._resolve_device(config.train.device)
+        state = TrainLoopState(
+            best_metric_name=str(config.train.get("selection_metric", "hmean"))
+        )
         set_global_seed(
             config.train.get("seed"),
             deterministic=bool(config.train.get("deterministic", False)),
@@ -511,74 +704,14 @@ class Phase2CraftRunner(TrainerRunner):
             category=UserWarning,
         )
         model.to(device)
-
-        teacher = self._build_teacher(config, device)
-        if dataset_name == "icdar2015" and teacher is None:
-            raise ValueError(
-                "Phase-2 ICDAR2015 training requires train.teacher_checkpoint_path "
-                "because the legacy ICDAR loader builds pseudo-character targets."
-            )
-        loader = self._make_loader(adapter, config)
-
-        if teacher is not None and hasattr(loader.dataset, "update_model"):
-            loader.dataset.update_model(teacher)
-            loader.dataset.update_device(
-                device.index if device.index is not None else 0
-            )
-
-        criterion = self._build_criterion(config)
-        optimizer = torch.optim.AdamW(
-            self._parameter_groups(model, config),
-            lr=float(config.train.lr),
-            weight_decay=float(config.train.weight_decay),
+        self._log_event(
+            config,
+            "starting run "
+            f"dataset={config.data.dataset_name} device={device} "
+            f"max_steps={int(config.train.max_steps)} "
+            f"batch_size={int(config.train.batch_size)} "
+            f"accumulation={max(int(config.train.gradient_accumulation_steps), 1)}",
         )
-        scheduler = build_warmup_cosine_scheduler(
-            optimizer,
-            total_steps=int(config.train.max_steps),
-            warmup_steps=int(config.train.warmup_steps),
-            min_lr_ratio=float(config.train.min_lr_ratio),
-        )
-        amp_enabled = bool(config.train.amp) and device.type == "cuda"
-        scaler = torch.cuda.amp.GradScaler(enabled=amp_enabled)
-        ema = None
-        if self._use_ema(config):
-            ema = ExponentialMovingAverage(decay=float(config.train.ema_decay))
-            ema.initialize(model)
-
-        state = TrainLoopState(
-            best_metric_name=str(config.train.get("selection_metric", "hmean"))
-        )
-        resume_checkpoint = config.train.get("resume_checkpoint")
-        if resume_checkpoint:
-            checkpoint = load_checkpoint(resume_checkpoint, map_location=device)
-            model.load_from_checkpoint(
-                resume_checkpoint,
-                map_location=device,
-                strict=bool(config.train.get("strict_checkpoint_load", True)),
-            )
-            if checkpoint.get("optimizer") is not None:
-                optimizer.load_state_dict(checkpoint["optimizer"])
-            if checkpoint.get("scaler") is not None and amp_enabled:
-                scaler.load_state_dict(checkpoint["scaler"])
-            if checkpoint.get("scheduler") is not None:
-                scheduler.load_state_dict(checkpoint["scheduler"])
-            if ema is not None and checkpoint.get("ema_state") is not None:
-                ema.load_state_dict(checkpoint["ema_state"])
-            state.step = int(checkpoint_step(checkpoint) or 0)
-            state.best_metric = checkpoint.get("best_metric")
-            state.best_metric_name = str(
-                checkpoint.get("best_metric_name", state.best_metric_name)
-            )
-            state.no_improve_evals = int(checkpoint.get("no_improve_evals", 0))
-            state.full_eval_count = int(checkpoint.get("full_eval_count", 0))
-            state.stopped_early = bool(checkpoint.get("stopped_early", False))
-            state.stop_reason = checkpoint.get("stop_reason")
-            state.history = [
-                ValidationRecord(**record) for record in checkpoint.get("history", [])
-            ]
-        else:
-            self._maybe_load_init_checkpoint(model, config, device)
-
         self._write_run_artifacts(
             config,
             model=model,
@@ -586,115 +719,229 @@ class Phase2CraftRunner(TrainerRunner):
             status="running",
             result=None,
         )
-
-        accumulation_steps = max(int(config.train.gradient_accumulation_steps), 1)
-        save_every_n_steps = int(config.train.get("save_every_n_steps", 0))
-        keep_step_checkpoints = bool(
-            config.train.get("keep_step_checkpoints", False)
-        )
-        best_checkpoint_path = config.train.get("best_checkpoint_path")
-        last_checkpoint_path = config.train.get(
-            "last_checkpoint_path", config.train.get("save_checkpoint_path")
-        )
-
-        fast_val_enabled = bool(getattr(config.eval, "enabled", False)) and bool(
-            getattr(config.eval.fast, "enabled", False)
-        )
-        full_val_enabled = bool(getattr(config.eval, "enabled", False)) and bool(
-            getattr(config.eval.full, "enabled", False)
-        )
-        fast_interval = int(getattr(config.eval.fast, "interval", 0))
-        full_interval = int(getattr(config.eval.full, "interval", 0))
-
-        iterator = itertools.cycle(loader)
-        model.train()
-        while state.step < int(config.train.max_steps):
-            freeze_steps = int(config.train.get("freeze_backbone_steps", 0))
-            freeze_backbone = bool(config.train.get("freeze_backbone", False))
-            if freeze_backbone and hasattr(model, "set_backbone_trainable"):
-                model.set_backbone_trainable(state.step >= freeze_steps)
-
-            optimizer.zero_grad(set_to_none=True)
-            running_loss = 0.0
-
-            for _ in range(accumulation_steps):
-                batch = move_batch_to_device(next(iterator), device)
-                self._sanity_check_batch(batch, config)
-                with torch.autocast(device_type=device.type, enabled=amp_enabled):
-                    student_outputs = model.forward_train(batch)
-                    supervised_loss = model.compute_loss(
-                        student_outputs,
-                        batch,
-                        criterion,
-                        neg_rto=float(config.train.neg_rto),
-                        n_min_neg=int(config.train.n_min_neg),
-                    )
-                    teacher_outputs = None
-                    if teacher is not None:
-                        with torch.no_grad():
-                            teacher_outputs = teacher.forward_eval(batch)
-                    distill_loss = self._distillation_loss(
-                        student_outputs, teacher_outputs, config
-                    )
-                    loss = supervised_loss
-                    if distill_loss is not None:
-                        loss = loss + distill_loss
-                    loss = loss / accumulation_steps
-
-                running_loss += float(loss.detach().cpu())
-                if amp_enabled:
-                    scaler.scale(loss).backward()
-                else:
-                    loss.backward()
-
-            grad_norm = None
-            if float(config.train.get("grad_clip_norm", 0.0)) > 0:
-                if amp_enabled:
-                    scaler.unscale_(optimizer)
-                grad_norm = torch.nn.utils.clip_grad_norm_(
-                    model.parameters(),
-                    max_norm=float(config.train.grad_clip_norm),
+        try:
+            dataset_name = str(config.data.dataset_name)
+            adapter = self._build_adapter(dataset_name)
+            teacher = self._build_teacher(config, device)
+            if dataset_name == "icdar2015" and teacher is None:
+                raise ValueError(
+                    "Phase-2 ICDAR2015 training requires a teacher checkpoint "
+                    "because the legacy ICDAR loader builds pseudo-character targets."
                 )
+            loader = self._make_loader(adapter, config)
+            synth_loader = None
+            synth_iterator = None
+            if dataset_name == "icdar2015":
+                synth_loader = self._make_mixed_synth_loader(config)
+                if synth_loader is not None:
+                    synth_iterator = itertools.cycle(synth_loader)
 
-            if amp_enabled:
-                scaler.step(optimizer)
-                scaler.update()
+            criterion = self._build_criterion(config)
+            optimizer = torch.optim.AdamW(
+                self._parameter_groups(model, config),
+                lr=float(config.train.lr),
+                weight_decay=float(config.train.weight_decay),
+            )
+            scheduler = build_warmup_cosine_scheduler(
+                optimizer,
+                total_steps=int(config.train.max_steps),
+                warmup_steps=int(config.train.warmup_steps),
+                min_lr_ratio=float(config.train.min_lr_ratio),
+            )
+            amp_enabled = bool(config.train.amp) and device.type == "cuda"
+            scaler = torch.cuda.amp.GradScaler(enabled=amp_enabled)
+            ema = None
+            if self._use_ema(config):
+                ema = ExponentialMovingAverage(decay=float(config.train.ema_decay))
+                ema.initialize(model)
+
+            resume_checkpoint = config.train.get("resume_checkpoint")
+            if resume_checkpoint:
+                checkpoint = load_checkpoint(resume_checkpoint, map_location=device)
+                model.load_from_checkpoint(
+                    resume_checkpoint,
+                    map_location=device,
+                    strict=bool(config.train.get("strict_checkpoint_load", True)),
+                )
+                if checkpoint.get("optimizer") is not None:
+                    optimizer.load_state_dict(checkpoint["optimizer"])
+                if checkpoint.get("scaler") is not None and amp_enabled:
+                    scaler.load_state_dict(checkpoint["scaler"])
+                if checkpoint.get("scheduler") is not None:
+                    scheduler.load_state_dict(checkpoint["scheduler"])
+                if ema is not None and checkpoint.get("ema_state") is not None:
+                    ema.load_state_dict(checkpoint["ema_state"])
+                state.step = int(checkpoint_step(checkpoint) or 0)
+                state.best_metric = checkpoint.get("best_metric")
+                state.best_metric_name = str(
+                    checkpoint.get("best_metric_name", state.best_metric_name)
+                )
+                state.no_improve_evals = int(checkpoint.get("no_improve_evals", 0))
+                state.full_eval_count = int(checkpoint.get("full_eval_count", 0))
+                state.stopped_early = bool(checkpoint.get("stopped_early", False))
+                state.stop_reason = checkpoint.get("stop_reason")
+                state.history = [
+                    ValidationRecord(**record)
+                    for record in checkpoint.get("history", [])
+                ]
             else:
-                optimizer.step()
+                self._maybe_load_init_checkpoint(model, config, device)
 
-            scheduler.step()
-            if ema is not None:
-                ema.update(model)
-            state.step += 1
+            accumulation_steps = max(int(config.train.gradient_accumulation_steps), 1)
+            log_every_n_steps = max(int(config.train.get("log_every_n_steps", 25)), 1)
+            save_every_n_steps = int(config.train.get("save_every_n_steps", 0))
+            teacher_refresh_interval = int(
+                config.train.get("teacher_refresh_interval", 0)
+            )
+            best_checkpoint_path = config.train.get("best_checkpoint_path")
+            last_checkpoint_path = config.train.get(
+                "last_checkpoint_path", config.train.get("save_checkpoint_path")
+            )
 
-            if save_every_n_steps > 0 and state.step % save_every_n_steps == 0:
-                self._save_runner_checkpoint(
+            if teacher is not None:
+                self._refresh_teacher(
+                    teacher,
                     model,
-                    last_checkpoint_path,
-                    config=config,
-                    step=state.step,
-                    optimizer=optimizer,
-                    scheduler=scheduler,
-                    scaler=scaler,
-                    amp_enabled=amp_enabled,
-                    ema=ema,
-                    state=state,
-                    extra={
-                        "running_loss": running_loss,
-                        "grad_norm": (
-                            float(grad_norm) if grad_norm is not None else None
-                        ),
-                    },
+                    ema,
+                    dataset=loader.dataset,
+                    device=device,
                 )
-                if keep_step_checkpoints and last_checkpoint_path:
-                    periodic_path = str(
-                        Path(last_checkpoint_path).with_name(
-                            f"{Path(last_checkpoint_path).stem}_step{state.step}{Path(last_checkpoint_path).suffix or '.pth'}"
-                        )
+                self._log_event(
+                    config,
+                    "teacher synchronized "
+                    f"step={state.step} interval={teacher_refresh_interval}",
+                )
+                if teacher_refresh_interval > 0 and int(config.train.num_workers) > 0:
+                    self._log_event(
+                        config,
+                        "warning teacher refresh with num_workers>0 may not propagate "
+                        "to already-forked dataset workers",
                     )
-                    self._save_runner_checkpoint(
+
+            fast_val_enabled = bool(getattr(config.eval, "enabled", False)) and bool(
+                getattr(config.eval.fast, "enabled", False)
+            )
+            full_val_enabled = bool(getattr(config.eval, "enabled", False)) and bool(
+                getattr(config.eval.full, "enabled", False)
+            )
+            fast_interval = int(getattr(config.eval.fast, "interval", 0))
+            full_interval = int(getattr(config.eval.full, "interval", 0))
+
+            iterator = itertools.cycle(loader)
+            model.train()
+            started_at = time.monotonic()
+            started_step = state.step
+            while state.step < int(config.train.max_steps):
+                freeze_steps = int(config.train.get("freeze_backbone_steps", 0))
+                freeze_backbone = bool(config.train.get("freeze_backbone", False))
+                if freeze_backbone and hasattr(model, "set_backbone_trainable"):
+                    model.set_backbone_trainable(state.step >= freeze_steps)
+
+                optimizer.zero_grad(set_to_none=True)
+                running_loss = 0.0
+
+                for _ in range(accumulation_steps):
+                    real_batch = move_batch_to_device(next(iterator), device)
+                    synth_batch = None
+                    if synth_iterator is not None:
+                        synth_batch = move_batch_to_device(next(synth_iterator), device)
+                    batch = self._merge_batches(synth_batch, real_batch)
+                    self._sanity_check_batch(batch, config)
+                    with torch.autocast(device_type=device.type, enabled=amp_enabled):
+                        student_outputs = model.forward_train(batch)
+                        supervised_loss = model.compute_loss(
+                            student_outputs,
+                            batch,
+                            criterion,
+                            neg_rto=float(config.train.neg_rto),
+                            n_min_neg=int(config.train.n_min_neg),
+                        )
+                        teacher_outputs = None
+                        if teacher is not None:
+                            with torch.no_grad():
+                                teacher_outputs = teacher.forward_eval(batch)
+                        distill_loss = self._distillation_loss(
+                            student_outputs, teacher_outputs, config
+                        )
+                        loss = supervised_loss
+                        if distill_loss is not None:
+                            loss = loss + distill_loss
+                        loss = loss / accumulation_steps
+
+                    running_loss += float(loss.detach().cpu())
+                    if amp_enabled:
+                        scaler.scale(loss).backward()
+                    else:
+                        loss.backward()
+
+                grad_norm = None
+                if float(config.train.get("grad_clip_norm", 0.0)) > 0:
+                    if amp_enabled:
+                        scaler.unscale_(optimizer)
+                    grad_norm = torch.nn.utils.clip_grad_norm_(
+                        model.parameters(),
+                        max_norm=float(config.train.grad_clip_norm),
+                    )
+
+                if amp_enabled:
+                    scaler.step(optimizer)
+                    scaler.update()
+                else:
+                    optimizer.step()
+
+                scheduler.step()
+                if ema is not None:
+                    ema.update(model)
+                state.step += 1
+
+                teacher_refreshed = False
+                if (
+                    teacher is not None
+                    and teacher_refresh_interval > 0
+                    and state.step % teacher_refresh_interval == 0
+                ):
+                    teacher_refreshed = self._refresh_teacher(
+                        teacher,
                         model,
-                        periodic_path,
+                        ema,
+                        dataset=loader.dataset,
+                        device=device,
+                    )
+                    if teacher_refreshed:
+                        self._log_event(
+                            config,
+                            f"teacher synchronized step={state.step}",
+                        )
+
+                steps_completed = max(state.step - started_step, 1)
+                elapsed_seconds = time.monotonic() - started_at
+                seconds_per_step = elapsed_seconds / float(steps_completed)
+                remaining_steps = max(int(config.train.max_steps) - state.step, 0)
+                eta_seconds = seconds_per_step * float(remaining_steps)
+                if (
+                    state.step == 1
+                    or state.step % log_every_n_steps == 0
+                    or teacher_refreshed
+                ):
+                    grad_norm_text = (
+                        f"{float(grad_norm):.4f}"
+                        if grad_norm is not None
+                        else "none"
+                    )
+                    self._log_event(
+                        config,
+                        "progress "
+                        f"step={state.step}/{int(config.train.max_steps)} "
+                        f"loss={running_loss:.6f} "
+                        f"lr={float(optimizer.param_groups[0]['lr']):.6g} "
+                        f"grad_norm={grad_norm_text} "
+                        f"eta={self._format_duration(eta_seconds)}",
+                    )
+
+                if save_every_n_steps > 0 and state.step % save_every_n_steps == 0:
+                    self._save_checkpoint_bundle(
+                        model,
+                        last_checkpoint_path,
                         config=config,
                         step=state.step,
                         optimizer=optimizer,
@@ -709,80 +956,109 @@ class Phase2CraftRunner(TrainerRunner):
                                 float(grad_norm) if grad_norm is not None else None
                             ),
                         },
+                        label="last",
                     )
 
-            if (
-                fast_val_enabled
-                and fast_interval > 0
-                and state.step % fast_interval == 0
-            ):
-                self._run_validation(
-                    "fast", model, ema, config, device, state, optimizer
-                )
-
-            if (
-                full_val_enabled
-                and full_interval > 0
-                and state.step % full_interval == 0
-            ):
-                metrics = self._run_validation(
-                    "full", model, ema, config, device, state, optimizer
-                )
-                is_best = self._update_best_and_early_stop(state, metrics, config)
-                if is_best:
-                    self._save_runner_checkpoint(
-                        model,
-                        best_checkpoint_path,
-                        config=config,
-                        step=state.step,
-                        optimizer=optimizer,
-                        scheduler=scheduler,
-                        scaler=scaler,
-                        amp_enabled=amp_enabled,
-                        ema=ema,
-                        state=state,
-                        extra={"last_full_eval": metrics},
+                if (
+                    fast_val_enabled
+                    and fast_interval > 0
+                    and state.step % fast_interval == 0
+                ):
+                    self._run_validation(
+                        "fast", model, ema, config, device, state, optimizer
                     )
-                if state.stopped_early:
-                    break
 
-        self._save_runner_checkpoint(
-            model,
-            last_checkpoint_path,
-            config=config,
-            step=state.step,
-            optimizer=optimizer,
-            scheduler=scheduler,
-            scaler=scaler,
-            amp_enabled=amp_enabled,
-            ema=ema,
-            state=state,
-            extra={"final_lr": optimizer.param_groups[0]["lr"]},
-        )
-        self._write_history(state, config)
+                if (
+                    full_val_enabled
+                    and full_interval > 0
+                    and state.step % full_interval == 0
+                ):
+                    metrics = self._run_validation(
+                        "full", model, ema, config, device, state, optimizer
+                    )
+                    is_best = self._update_best_and_early_stop(state, metrics, config)
+                    if is_best:
+                        self._save_checkpoint_bundle(
+                            model,
+                            best_checkpoint_path,
+                            config=config,
+                            step=state.step,
+                            optimizer=optimizer,
+                            scheduler=scheduler,
+                            scaler=scaler,
+                            amp_enabled=amp_enabled,
+                            ema=ema,
+                            state=state,
+                            extra={"last_full_eval": metrics},
+                            label="best",
+                        )
+                    if state.stopped_early:
+                        break
 
-        last_eval = None
-        if state.history:
-            last_eval = asdict(state.history[-1])
+            self._save_checkpoint_bundle(
+                model,
+                last_checkpoint_path,
+                config=config,
+                step=state.step,
+                optimizer=optimizer,
+                scheduler=scheduler,
+                scaler=scaler,
+                amp_enabled=amp_enabled,
+                ema=ema,
+                state=state,
+                extra={"final_lr": optimizer.param_groups[0]["lr"]},
+                label="final",
+            )
+            self._write_history(state, config)
 
-        result = {
-            "step": state.step,
-            "best_metric": state.best_metric,
-            "best_metric_name": state.best_metric_name,
-            "last_eval": last_eval,
-            "final_lr": optimizer.param_groups[0]["lr"],
-            "device": str(device),
-            "stopped_early": state.stopped_early,
-            "stop_reason": state.stop_reason,
-        }
-        self._write_run_artifacts(
-            config,
-            model=model,
-            state=state,
-            status="completed",
-            result=result,
-        )
-        return result
+            last_eval = None
+            if state.history:
+                last_eval = asdict(state.history[-1])
+
+            result = {
+                "step": state.step,
+                "best_metric": state.best_metric,
+                "best_metric_name": state.best_metric_name,
+                "last_eval": last_eval,
+                "final_lr": optimizer.param_groups[0]["lr"],
+                "device": str(device),
+                "stopped_early": state.stopped_early,
+                "stop_reason": state.stop_reason,
+            }
+            self._write_run_artifacts(
+                config,
+                model=model,
+                state=state,
+                status="completed",
+                result=result,
+            )
+            self._log_event(
+                config,
+                "completed "
+                f"step={state.step} best_{state.best_metric_name}={state.best_metric}",
+            )
+            return result
+        except Exception as exc:
+            state.stop_reason = str(exc)
+            self._write_history(state, config)
+            self._write_run_artifacts(
+                config,
+                model=model,
+                state=state,
+                status="failed",
+                result={
+                    "error_type": type(exc).__name__,
+                    "error_message": str(exc),
+                    "step": state.step,
+                    "device": str(device),
+                },
+            )
+            self._log_event(
+                config,
+                f"failed step={state.step} error_type={type(exc).__name__} "
+                f"error_message={exc}",
+            )
+            raise
 
     def resume(
         self, model: DetectorModel, checkpoint_path: str, config: Any

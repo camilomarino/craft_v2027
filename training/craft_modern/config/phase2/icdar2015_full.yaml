@@ -15,9 +15,9 @@ model:
 
 train:
   device: "cuda:0"
-  batch_size: 1
+  batch_size: 8
   num_workers: 0
-  shuffle: false
+  shuffle: true
   pin_memory: false
   drop_last: false
   amp: true
@@ -28,7 +28,7 @@ train:
   no_decay_on_bias_and_norm: true
   warmup_steps: 500
   min_lr_ratio: 0.05
-  use_ema: false
+  use_ema: true
   ema_decay: 0.999
   grad_clip_norm: 5.0
   gradient_accumulation_steps: 1
@@ -48,28 +48,33 @@ train:
   min_delta: 0.001
   min_evals_before_stop: 2
   max_empty_target_fraction: 1.0
-  init_checkpoint_path: "${TRAINING_ROOT}/exp/phase2/synth_full/last_checkpoint.pth"
+  init_checkpoint_path: "${CRAFT_ROOT}/exp/baseline/syn_train_baseline/CRAFT_clr_amp_50000.pth"
   strict_init_checkpoint_load: true
   resume_checkpoint: null
   save_checkpoint_path: "${TRAINING_ROOT}/exp/phase2/icdar2015_full/last_checkpoint.pth"
   last_checkpoint_path: "${TRAINING_ROOT}/exp/phase2/icdar2015_full/last_checkpoint.pth"
   best_checkpoint_path: "${TRAINING_ROOT}/exp/phase2/icdar2015_full/best_checkpoint.pth"
   save_every_n_steps: 2000
-  keep_step_checkpoints: false
+  keep_step_checkpoints: true
+  log_every_n_steps: 25
+  teacher_refresh_interval: 250
   history_path: "${TRAINING_ROOT}/exp/phase2/icdar2015_full/history.json"
   run_metadata_path: "${TRAINING_ROOT}/exp/phase2/icdar2015_full/run_metadata.json"
   config_snapshot_path: "${TRAINING_ROOT}/exp/phase2/icdar2015_full/config_snapshot.json"
-  teacher_checkpoint_path: "${TRAINING_ROOT}/exp/phase2/synth_full/last_checkpoint.pth"
+  log_path: "${TRAINING_ROOT}/exp/phase2/icdar2015_full/train.log"
+  teacher_checkpoint_path: "${CRAFT_ROOT}/exp/baseline/syn_train_baseline/CRAFT_clr_amp_50000.pth"
 
 distill:
-  mode: "none"
-  teacher_checkpoint_path: null
+  mode: "heatmap"
+  teacher_checkpoint_path: "${CRAFT_ROOT}/exp/baseline/syn_train_baseline/CRAFT_clr_amp_50000.pth"
   heatmap_loss_weight: 1.0
   feature_loss_weight: 1.0
 
 data:
   dataset_name: "icdar2015"
   root: "${ICDAR2015_ROOT}/"
+  use_synthtext: true
+  synth_ratio: 5
   saved_gt_dir: null
   output_size: 768
   mean: [0.485, 0.456, 0.406]
@@ -83,9 +88,34 @@ data:
   sample: -1
   do_not_care_label: ["###", ""]
   image_aug:
-    gaussian_noise_std: 0.01
-    avg_blur_kernel: 3
-    downscale_factor: 0.75
+    gaussian_noise_std: 0.0
+    avg_blur_kernel: 0
+    downscale_factor: 1.0
+  synthtext:
+    root: "${SYNTHTEXT_ROOT}/"
+    saved_gt_dir: null
+    sample: -1
+    vis_opt: false
+    image_aug: null
+    aug:
+      random_scale:
+        option: false
+        range: [1.0, 1.5, 2.0]
+      random_rotate:
+        option: false
+        max_angle: 20
+      random_crop:
+        option: true
+        version: "random_resize_crop_synth"
+        rnd_threshold: 1.0
+      random_horizontal_flip:
+        option: false
+      random_colorjitter:
+        option: true
+        brightness: 0.2
+        contrast: 0.2
+        saturation: 0.2
+        hue: 0.2
   watershed:
     version: "skimage"
     sure_fg_th: 0.75
@@ -125,5 +155,5 @@ eval:
     max_samples: 100
   full:
     enabled: true
-    interval: 2000
+    interval: 1000
     max_samples: 500

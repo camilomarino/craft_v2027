@@ -139,6 +139,38 @@ class _FakeAdapter:
         return []
 
 
+class _TeacherAwareDataset:
+    def __init__(self) -> None:
+        self.teacher_updates = 0
+        self.device_updates: list[int] = []
+
+    def __len__(self):
+        return 2
+
+    def __getitem__(self, index):
+        return {
+            "image": torch.zeros((3, 8, 8), dtype=torch.float32),
+            "char_heatmap": torch.zeros((8, 8), dtype=torch.float32),
+            "affinity_heatmap": torch.zeros((8, 8), dtype=torch.float32),
+            "confidence_mask": torch.ones((8, 8), dtype=torch.float32),
+            "metadata": {"sample_index": index},
+        }
+
+    def update_model(self, net) -> None:
+        self.teacher_updates += 1
+
+    def update_device(self, gpu: int) -> None:
+        self.device_updates.append(gpu)
+
+
+class _TeacherAwareAdapter(_FakeAdapter):
+    def __init__(self) -> None:
+        self.dataset = _TeacherAwareDataset()
+
+    def build_train_dataset(self, config):
+        return self.dataset
+
+
 def _base_config_dict() -> dict:
     return {
         "model": {"amp": False},
@@ -231,6 +263,15 @@ class CraftModernRunnerTests(unittest.TestCase):
         self.assertEqual(groups[2]["lr"], 1e-3)
         self.assertEqual(groups[3]["weight_decay"], 0.0)
 
+    def test_merge_batches_concatenates_dense_supervision(self) -> None:
+        runner = Phase2CraftRunner()
+        sample_a = _FakeAdapter().collate_batch([_FakeAdapter().build_train_dataset(None)[0]])
+        sample_b = _FakeAdapter().collate_batch([_FakeAdapter().build_train_dataset(None)[1]])
+        merged = runner._merge_batches(sample_a, sample_b)
+        self.assertEqual(merged.images.shape[0], 2)
+        self.assertEqual(merged.targets[0].labels["char_heatmap"].shape[0], 2)
+        self.assertEqual(len(merged.metadata), 2)
+
     def test_runner_completes_fit_and_saves_last_best_and_history(self) -> None:
         runner = Phase2CraftRunner()
         model = _RunnerDummyModel()
@@ -308,6 +349,30 @@ class CraftModernRunnerTests(unittest.TestCase):
             payload = torch.load(tmp / "last.pth", map_location="cpu")
             self.assertIsNone(payload.get("ema_state"))
 
+    def test_runner_writes_failed_metadata_when_fit_raises(self) -> None:
+        runner = Phase2CraftRunner()
+        model = _RunnerDummyModel()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            raw = _base_config_dict()
+            raw["train"]["run_metadata_path"] = str(tmp / "run_metadata.json")
+            raw["train"]["config_snapshot_path"] = str(tmp / "config_snapshot.json")
+            config = ConfigNode(raw)
+
+            with patch.object(
+                Phase2CraftRunner,
+                "_build_adapter",
+                side_effect=RuntimeError("boom"),
+            ), self.assertRaisesRegex(RuntimeError, "boom"):
+                runner.fit(model, config)
+
+            run_metadata = json.loads(
+                (tmp / "run_metadata.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(run_metadata["status"], "failed")
+            self.assertEqual(run_metadata["result"]["error_type"], "RuntimeError")
+            self.assertEqual(run_metadata["result"]["error_message"], "boom")
+
     def test_periodic_checkpoint_updates_last_without_step_snapshots_by_default(
         self,
     ) -> None:
@@ -330,7 +395,60 @@ class CraftModernRunnerTests(unittest.TestCase):
 
             self.assertEqual(result["step"], 1)
             self.assertTrue((tmp / "last.pth").exists())
-            self.assertFalse((tmp / "last_step1.pth").exists())
+            self.assertTrue((tmp / "last_step1.pth").exists())
+
+    def test_runner_writes_train_log_and_step_checkpoint_names(self) -> None:
+        runner = Phase2CraftRunner()
+        model = _RunnerDummyModel()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            raw = _base_config_dict()
+            raw["train"]["last_checkpoint_path"] = str(tmp / "last.pth")
+            raw["train"]["log_path"] = str(tmp / "train.log")
+            raw["train"]["save_every_n_steps"] = 1
+            raw["train"]["max_steps"] = 1
+            raw["train"]["log_every_n_steps"] = 1
+            config = ConfigNode(raw)
+
+            with patch.object(
+                Phase2CraftRunner,
+                "_build_adapter",
+                return_value=_FakeAdapter(),
+            ):
+                runner.fit(model, config)
+
+            log_text = (tmp / "train.log").read_text(encoding="utf-8")
+            self.assertIn("starting run", log_text)
+            self.assertIn("progress step=1/1", log_text)
+            self.assertIn("checkpoint label=last step=1", log_text)
+            self.assertTrue((tmp / "last_step1.pth").exists())
+
+    def test_icdar_teacher_refresh_updates_dataset_periodically(self) -> None:
+        runner = Phase2CraftRunner()
+        model = _RunnerDummyModel()
+        teacher = _RunnerDummyModel()
+        adapter = _TeacherAwareAdapter()
+        raw = _base_config_dict()
+        raw["data"]["dataset_name"] = "icdar2015"
+        raw["train"]["max_steps"] = 2
+        raw["train"]["teacher_refresh_interval"] = 1
+        raw["train"]["teacher_checkpoint_path"] = "dummy-teacher.pth"
+        config = ConfigNode(raw)
+
+        with patch.object(
+            Phase2CraftRunner,
+            "_build_adapter",
+            return_value=adapter,
+        ), patch.object(
+            Phase2CraftRunner,
+            "_build_teacher",
+            return_value=teacher,
+        ):
+            result = runner.fit(model, config)
+
+        self.assertEqual(result["step"], 2)
+        self.assertGreaterEqual(adapter.dataset.teacher_updates, 3)
+        self.assertEqual(adapter.dataset.device_updates, [0, 0, 0])
 
     def test_early_stopping_uses_full_validation(self) -> None:
         runner = Phase2CraftRunner()

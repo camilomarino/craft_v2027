@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
+from training.common.checkpoints import load_checkpoint
 from training.common.interfaces import DetectorModel
 
 ModelBuilder = Callable[[Any], DetectorModel]
@@ -62,6 +63,7 @@ def load_model_for_eval(
     checkpoint_path: str,
     map_location: Any = None,
     strict: bool = True,
+    device: Any = None,
 ) -> DetectorModel:
     model = build_model_from_family(model_family, config)
     model.load_from_checkpoint(
@@ -69,4 +71,13 @@ def load_model_for_eval(
         map_location=map_location,
         strict=strict,
     )
+    checkpoint = load_checkpoint(checkpoint_path, map_location=map_location)
+    ema_state = checkpoint.get("ema_state")
+    if isinstance(ema_state, dict):
+        shadow = ema_state.get("shadow")
+        if isinstance(shadow, dict):
+            model.load_state_dict(shadow, strict=False)
+    if device is not None:
+        model = model.to(device)
+    model.eval()
     return model

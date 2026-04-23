@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
@@ -105,6 +106,82 @@ class LegacyCraftTrainDataset(Dataset):
         return getattr(self.legacy_dataset, name)
 
 
+def _shared_dataset_kwargs(data: Any) -> dict[str, Any]:
+    return {
+        "output_size": data.output_size,
+        "saved_gt_dir": getattr(data, "saved_gt_dir", None),
+        "mean": data.mean,
+        "variance": data.variance,
+        "gauss_init_size": data.gauss_init_size,
+        "gauss_sigma": data.gauss_sigma,
+        "enlarge_region": data.enlarge_region,
+        "enlarge_affinity": data.enlarge_affinity,
+    }
+
+
+def build_synthtext_train_dataset(
+    config: Any,
+    *,
+    data: Any | None = None,
+) -> Dataset:
+    data = data or config.data
+    legacy_dataset = SynthTextDataSet(
+        data_dir=data.root,
+        aug=data.aug,
+        vis_test_dir=config.runtime.vis_test_dir,
+        vis_opt=data.vis_opt,
+        sample=data.sample,
+        **_shared_dataset_kwargs(data),
+    )
+    return LegacyCraftTrainDataset(
+        legacy_dataset,
+        dataset_name="synthtext",
+        image_aug=getattr(data, "image_aug", None),
+    )
+
+
+def build_icdar2015_train_dataset(config: Any) -> Dataset:
+    data = config.data
+    legacy_dataset = CustomDataset(
+        data_dir=data.root,
+        aug=data.aug,
+        vis_test_dir=config.runtime.vis_test_dir,
+        vis_opt=data.vis_opt,
+        sample=data.sample,
+        watershed_param=data.watershed,
+        pseudo_vis_opt=data.pseudo_vis_opt,
+        do_not_care_label=data.do_not_care_label,
+        **_shared_dataset_kwargs(data),
+    )
+    return LegacyCraftTrainDataset(
+        legacy_dataset,
+        dataset_name="icdar2015",
+        image_aug=getattr(data, "image_aug", None),
+    )
+
+
+def resolve_mixed_synthtext_data(config: Any) -> Any | None:
+    data = config.data
+    if not bool(getattr(data, "use_synthtext", False)):
+        return None
+
+    synth_data = deepcopy(dict(getattr(data, "synthtext", {})))
+    synth_data.setdefault("root", data.root)
+    synth_data.setdefault("saved_gt_dir", getattr(data, "saved_gt_dir", None))
+    synth_data.setdefault("output_size", data.output_size)
+    synth_data.setdefault("mean", data.mean)
+    synth_data.setdefault("variance", data.variance)
+    synth_data.setdefault("gauss_init_size", data.gauss_init_size)
+    synth_data.setdefault("gauss_sigma", data.gauss_sigma)
+    synth_data.setdefault("enlarge_region", data.enlarge_region)
+    synth_data.setdefault("enlarge_affinity", data.enlarge_affinity)
+    synth_data.setdefault("vis_opt", False)
+    synth_data.setdefault("sample", -1)
+    synth_data.setdefault("image_aug", None)
+    synth_data.setdefault("aug", data.aug)
+    return type(config)(synth_data)
+
+
 class SynthTextAdapter(DatasetAdapter):
     dataset_name = "synthtext"
 
@@ -115,27 +192,7 @@ class SynthTextAdapter(DatasetAdapter):
         return problems
 
     def build_train_dataset(self, config: Any) -> Dataset:
-        data = config.data
-        legacy_dataset = SynthTextDataSet(
-            output_size=data.output_size,
-            data_dir=data.root,
-            saved_gt_dir=getattr(data, "saved_gt_dir", None),
-            mean=data.mean,
-            variance=data.variance,
-            gauss_init_size=data.gauss_init_size,
-            gauss_sigma=data.gauss_sigma,
-            enlarge_region=data.enlarge_region,
-            enlarge_affinity=data.enlarge_affinity,
-            aug=data.aug,
-            vis_test_dir=config.runtime.vis_test_dir,
-            vis_opt=data.vis_opt,
-            sample=data.sample,
-        )
-        return LegacyCraftTrainDataset(
-            legacy_dataset,
-            dataset_name=self.dataset_name,
-            image_aug=getattr(data, "image_aug", None),
-        )
+        return build_synthtext_train_dataset(config)
 
     def build_eval_dataset(self, config: Any) -> Any:
         raise NotImplementedError("SynthText eval is not part of the phase-2 path.")
@@ -161,30 +218,7 @@ class Icdar2015Adapter(DatasetAdapter):
         ]
 
     def build_train_dataset(self, config: Any) -> Dataset:
-        data = config.data
-        legacy_dataset = CustomDataset(
-            output_size=data.output_size,
-            data_dir=data.root,
-            saved_gt_dir=getattr(data, "saved_gt_dir", None),
-            mean=data.mean,
-            variance=data.variance,
-            gauss_init_size=data.gauss_init_size,
-            gauss_sigma=data.gauss_sigma,
-            enlarge_region=data.enlarge_region,
-            enlarge_affinity=data.enlarge_affinity,
-            aug=data.aug,
-            vis_test_dir=config.runtime.vis_test_dir,
-            vis_opt=data.vis_opt,
-            sample=data.sample,
-            watershed_param=data.watershed,
-            pseudo_vis_opt=data.pseudo_vis_opt,
-            do_not_care_label=data.do_not_care_label,
-        )
-        return LegacyCraftTrainDataset(
-            legacy_dataset,
-            dataset_name=self.dataset_name,
-            image_aug=getattr(data, "image_aug", None),
-        )
+        return build_icdar2015_train_dataset(config)
 
     def build_eval_dataset(self, config: Any) -> list[EvalSample]:
         split = getattr(config.eval, "split", "test")

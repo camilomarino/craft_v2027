@@ -17,7 +17,7 @@ train:
   device: "cpu"
   batch_size: 1
   num_workers: 0
-  shuffle: false
+  shuffle: true
   pin_memory: false
   drop_last: false
   amp: false
@@ -31,7 +31,7 @@ train:
   ema_decay: 0.999
   grad_clip_norm: 5.0
   gradient_accumulation_steps: 1
-  max_steps: 2
+  max_steps: 1
   seed: 1337
   deterministic: true
   deterministic_warn_only: true
@@ -52,10 +52,13 @@ train:
   last_checkpoint_path: null
   best_checkpoint_path: null
   save_every_n_steps: 0
+  log_every_n_steps: 1
+  teacher_refresh_interval: 1
   history_path: null
   run_metadata_path: "${TRAINING_ROOT}/exp/phase2/icdar2015_smoke/run_metadata.json"
   config_snapshot_path: "${TRAINING_ROOT}/exp/phase2/icdar2015_smoke/config_snapshot.json"
-  teacher_checkpoint_path: null
+  log_path: "${TRAINING_ROOT}/exp/phase2/icdar2015_smoke/train.log"
+  teacher_checkpoint_path: "${CRAFT_ROOT}/exp/baseline/syn_train_baseline/CRAFT_clr_amp_50000.pth"
 
 distill:
   mode: "none"
@@ -66,6 +69,8 @@ distill:
 data:
   dataset_name: "icdar2015"
   root: "${ICDAR2015_ROOT}/"
+  use_synthtext: true
+  synth_ratio: 5
   saved_gt_dir: null
   output_size: 768
   mean: [0.485, 0.456, 0.406]
@@ -76,12 +81,37 @@ data:
   enlarge_affinity: [0.5, 0.5]
   vis_opt: false
   pseudo_vis_opt: false
-  sample: 8
+  sample: 2
   do_not_care_label: ["###", ""]
   image_aug:
     gaussian_noise_std: 0.0
     avg_blur_kernel: 0
     downscale_factor: 1.0
+  synthtext:
+    root: "${SYNTHTEXT_ROOT}/"
+    saved_gt_dir: null
+    sample: 2
+    vis_opt: false
+    image_aug: null
+    aug:
+      random_scale:
+        option: false
+        range: [1.0, 1.5, 2.0]
+      random_rotate:
+        option: false
+        max_angle: 20
+      random_crop:
+        option: true
+        version: "random_resize_crop_synth"
+        rnd_threshold: 1.0
+      random_horizontal_flip:
+        option: false
+      random_colorjitter:
+        option: true
+        brightness: 0.2
+        contrast: 0.2
+        saturation: 0.2
+        hue: 0.2
   watershed:
     version: "skimage"
     sure_fg_th: 0.75
