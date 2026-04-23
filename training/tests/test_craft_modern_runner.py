@@ -242,6 +242,11 @@ def _base_config() -> ConfigNode:
 
 
 class CraftModernRunnerTests(unittest.TestCase):
+    def test_infinite_batches_restarts_loader_without_caching_cycle(self) -> None:
+        runner = Phase2CraftRunner()
+        iterator = runner._infinite_batches([1, 2])
+        self.assertEqual([next(iterator) for _ in range(5)], [1, 2, 1, 2, 1])
+
     def test_use_ema_helper_prefers_explicit_flag(self) -> None:
         runner = Phase2CraftRunner()
         config = _base_config()
@@ -309,7 +314,9 @@ class CraftModernRunnerTests(unittest.TestCase):
 
             self.assertEqual(result["step"], 4)
             self.assertTrue((tmp / "last.pth").exists())
+            self.assertTrue((tmp / "last_step4.pth").exists())
             self.assertTrue((tmp / "best.pth").exists())
+            self.assertTrue((tmp / "best_step4.pth").exists())
             self.assertTrue((tmp / "history.json").exists())
             self.assertTrue((tmp / "run_metadata.json").exists())
             self.assertTrue((tmp / "config_snapshot.json").exists())

@@ -33,6 +33,11 @@ Canonical runnable entrypoints:
 - `python -m training.craft_modern.train --yaml=phase2/synth_resume_safe`
 - `python -m training.craft_modern.train --yaml=phase2/icdar2015_full`
 - `python -m training.craft_modern.eval --yaml=phase2/synth_resume_safe --checkpoint=/abs/path/to/checkpoint.pth`
+- `bash training/craft_modern/scripts/run_two_stage_chain_tmux.sh`
+
+Config overrides:
+
+- `python -m training.craft_modern.train --yaml=phase2/synth_full --set=train.max_steps=100 --set=train.log_path=/tmp/train.log`
 
 Operational notes:
 
@@ -46,3 +51,6 @@ Operational notes:
   `${CRAFT_ROOT}/exp/baseline/syn_train_baseline/CRAFT_clr_amp_50000.pth`.
 - The canonical `ICDAR2015` phase-2 recipe mixes real data with a small SynthText
   minibatch on every step, following the stronger legacy baseline recipe.
+- The chained tmux launcher runs `SynthText` first, resolves the resulting
+  `best_checkpoint_step{N}.pth`, and then uses that modern checkpoint as both the
+  ICDAR15 init checkpoint and teacher checkpoint for the second stage.

@@ -13,4 +13,7 @@ data/external/**
 training/craft/exp/*
 !training/craft/exp/.gitkeep
 training/craft/vis_result/
+training/craft/src/craft_lab.egg-info/
+training/craft_modern/exp/
+training/craft_modern/vis_result/
 .codex

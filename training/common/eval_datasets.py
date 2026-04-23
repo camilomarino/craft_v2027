@@ -244,6 +244,94 @@ def _build_eval_samples(
     return samples
 
 
+def _normalize_synthtext_image_name(raw_name: Any) -> str:
+    if isinstance(raw_name, bytes):
+        return raw_name.decode("utf-8")
+    if isinstance(raw_name, np.ndarray):
+        if raw_name.size == 0:
+            return ""
+        return _normalize_synthtext_image_name(raw_name.flat[0])
+    return str(raw_name)
+
+
+def _normalize_synthtext_text(raw_text: Any) -> str:
+    if isinstance(raw_text, bytes):
+        return raw_text.decode("utf-8")
+    if isinstance(raw_text, np.ndarray):
+        if raw_text.size == 0:
+            return ""
+        return _normalize_synthtext_text(raw_text.flat[0])
+    return str(raw_text)
+
+
+def _flatten_synthtext_words(raw_words: Any) -> list[str]:
+    words: list[str] = []
+    for entry in np.ravel(raw_words):
+        text = _normalize_synthtext_text(entry)
+        parts = re.split(r" \n|\n |\n| ", text.strip())
+        words.extend(part for part in parts if part)
+    return words
+
+
+def _synthtext_word_boxes_to_polygons(raw_boxes: Any) -> np.ndarray:
+    boxes = np.asarray(raw_boxes, dtype=np.float32)
+    if boxes.ndim == 3:
+        return boxes.transpose((2, 1, 0))
+    if boxes.ndim == 2:
+        return np.expand_dims(boxes, axis=0).transpose((0, 2, 1))
+    raise ValueError(f"Unexpected SynthText word box shape: {boxes.shape}")
+
+
+def load_synthtext_eval_samples(
+    root: str | Path,
+    *,
+    split: str = "test",
+) -> list[EvalSample]:
+    from scipy import io as scio
+
+    base = Path(root)
+    gt_path = base / "gt.mat"
+    gt = scio.loadmat(gt_path)
+    image_names = gt["imnames"][0]
+    image_words = gt["txt"][0]
+    image_boxes = gt["wordBB"][0]
+
+    if split in {"test", "val", "validation"}:
+        limit = min(len(image_boxes), 100)
+    elif split in {"train", "full", "all"}:
+        limit = len(image_boxes)
+    else:
+        raise ValueError(
+            "Unknown SynthText split "
+            f"'{split}'. Expected one of: test, val, validation, train, full, all."
+        )
+
+    samples: list[EvalSample] = []
+    for index in range(limit):
+        relative_image_name = _normalize_synthtext_image_name(image_names[index])
+        image_path = base / relative_image_name
+        polygons = _synthtext_word_boxes_to_polygons(image_boxes[index])
+        words = _flatten_synthtext_words(image_words[index])
+        if len(words) < len(polygons):
+            words.extend([""] * (len(polygons) - len(words)))
+        elif len(words) > len(polygons):
+            words = words[: len(polygons)]
+
+        annotations = [
+            _polygon_annotation(polygon, text=words[word_index], ignore=False)
+            for word_index, polygon in enumerate(polygons)
+        ]
+        samples.append(
+            EvalSample(
+                image_path=image_path,
+                annotations=annotations,
+                sample_id=relative_image_name,
+                raw={"split": split, "dataset_name": "synthtext"},
+            )
+        )
+    return samples
+
+
 def load_icdar2013_eval_samples(
     root: str | Path,
     *,
@@ -375,6 +463,7 @@ EVAL_DATASET_LOADERS: dict[str, Any] = {
     "icdar2015": load_icdar2015_eval_samples,
     "icdar2017_mlt": load_icdar2017_mlt_eval_samples,
     "msra_td500": load_msra_td500_eval_samples,
+    "synthtext": load_synthtext_eval_samples,
     "totaltext": load_totaltext_eval_samples,
 }
 

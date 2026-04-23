@@ -4,6 +4,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import numpy as np
+from scipy import io as scio
+
 from training.common import load_eval_samples
 
 
@@ -11,6 +14,19 @@ class CommonEvalDatasetTests(unittest.TestCase):
     def _touch_image(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"fake")
+
+    def _write_synthtext_mat(self, root: Path, image_names: list[str]) -> None:
+        imnames = np.empty((1, len(image_names)), dtype=object)
+        txt = np.empty((1, len(image_names)), dtype=object)
+        word_bb = np.empty((1, len(image_names)), dtype=object)
+        for index, image_name in enumerate(image_names):
+            imnames[0, index] = np.asarray([image_name], dtype=object)
+            txt[0, index] = np.asarray(["HELLO"], dtype=object)
+            word_bb[0, index] = np.asarray(
+                [[[1.0], [11.0], [11.0], [1.0]], [[2.0], [2.0], [12.0], [12.0]]],
+                dtype=np.float32,
+            )
+        scio.savemat(root / "gt.mat", {"imnames": imnames, "txt": txt, "wordBB": word_bb})
 
     def test_load_eval_samples_reads_icdar2013_annotations(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -220,6 +236,38 @@ class CommonEvalDatasetTests(unittest.TestCase):
         self.assertEqual(len(samples), 1)
         self.assertEqual(len(samples[0].annotations), 1)
         self.assertEqual(samples[0].annotations[0].points.shape, (6, 2))
+
+    def test_load_eval_samples_reads_synthtext_annotations(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            self._touch_image(root / "img_1.jpg")
+            self._write_synthtext_mat(root, ["img_1.jpg"])
+
+            samples = load_eval_samples("synthtext", root=root, split="test")
+
+        self.assertEqual(len(samples), 1)
+        self.assertEqual(samples[0].sample_id, "img_1.jpg")
+        self.assertEqual(len(samples[0].annotations), 1)
+        self.assertEqual(samples[0].annotations[0].text, "HELLO")
+        self.assertFalse(samples[0].annotations[0].ignore)
+        self.assertEqual(
+            samples[0].annotations[0].points.tolist(),
+            [[1.0, 2.0], [11.0, 2.0], [11.0, 12.0], [1.0, 12.0]],
+        )
+
+    def test_load_eval_samples_limits_synthtext_test_split_to_legacy_window(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            image_names = [f"img_{index}.jpg" for index in range(101)]
+            for image_name in image_names:
+                self._touch_image(root / image_name)
+            self._write_synthtext_mat(root, image_names)
+
+            test_samples = load_eval_samples("synthtext", root=root, split="test")
+            full_samples = load_eval_samples("synthtext", root=root, split="full")
+
+        self.assertEqual(len(test_samples), 100)
+        self.assertEqual(len(full_samples), 101)
 
     def test_custom_data_alias_still_maps_to_icdar2015(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

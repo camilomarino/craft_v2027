@@ -45,6 +45,19 @@ from training.craft_modern.datasets.adapters import (
 )
 
 
+def _configure_dataloader_worker(_worker_id: int) -> None:
+    # Keep CPU-side libraries from multiplying threads across workers.
+    torch.set_num_threads(1)
+    try:
+        import cv2
+
+        cv2.setNumThreads(0)
+        if hasattr(cv2, "ocl"):
+            cv2.ocl.setUseOpenCL(False)
+    except Exception:
+        pass
+
+
 @dataclass
 class ValidationRecord:
     kind: str
@@ -69,6 +82,11 @@ class TrainLoopState:
 
 class Phase2CraftRunner(TrainerRunner):
     runner_name = "phase2_craft"
+
+    def _infinite_batches(self, loader: DataLoader):
+        while True:
+            for batch in loader:
+                yield batch
 
     def _use_ema(self, config: Any) -> bool:
         if config.train.get("use_ema") is not None:
@@ -282,14 +300,25 @@ class Phase2CraftRunner(TrainerRunner):
 
     def _make_loader(self, adapter: Any, config: Any) -> DataLoader:
         dataset = adapter.build_train_dataset(config)
+        loader_kwargs = {
+            "batch_size": int(config.train.batch_size),
+            "shuffle": bool(config.train.get("shuffle", True)),
+            "num_workers": int(config.train.num_workers),
+            "pin_memory": bool(config.train.get("pin_memory", False)),
+            "drop_last": bool(config.train.get("drop_last", False)),
+            "collate_fn": adapter.collate_batch,
+        }
+        if loader_kwargs["num_workers"] > 0:
+            if "prefetch_factor" in config.train:
+                loader_kwargs["prefetch_factor"] = int(config.train.prefetch_factor)
+            if "persistent_workers" in config.train:
+                loader_kwargs["persistent_workers"] = bool(
+                    config.train.persistent_workers
+                )
+            loader_kwargs["worker_init_fn"] = _configure_dataloader_worker
         return DataLoader(
             dataset,
-            batch_size=int(config.train.batch_size),
-            shuffle=bool(config.train.get("shuffle", True)),
-            num_workers=int(config.train.num_workers),
-            pin_memory=bool(config.train.get("pin_memory", False)),
-            drop_last=bool(config.train.get("drop_last", False)),
-            collate_fn=adapter.collate_batch,
+            **loader_kwargs,
         )
 
     def _make_mixed_synth_loader(self, config: Any) -> DataLoader | None:
@@ -300,14 +329,25 @@ class Phase2CraftRunner(TrainerRunner):
         synth_dataset = build_synthtext_train_dataset(config, data=synth_data)
         synth_ratio = max(int(config.data.get("synth_ratio", 1)), 1)
         synth_batch_size = max(1, int(config.train.batch_size) // synth_ratio)
+        loader_kwargs = {
+            "batch_size": synth_batch_size,
+            "shuffle": bool(config.train.get("shuffle", True)),
+            "num_workers": int(config.train.num_workers),
+            "pin_memory": bool(config.train.get("pin_memory", False)),
+            "drop_last": True,
+            "collate_fn": build_dense_heatmap_batch,
+        }
+        if loader_kwargs["num_workers"] > 0:
+            if "prefetch_factor" in config.train:
+                loader_kwargs["prefetch_factor"] = int(config.train.prefetch_factor)
+            if "persistent_workers" in config.train:
+                loader_kwargs["persistent_workers"] = bool(
+                    config.train.persistent_workers
+                )
+            loader_kwargs["worker_init_fn"] = _configure_dataloader_worker
         return DataLoader(
             synth_dataset,
-            batch_size=synth_batch_size,
-            shuffle=bool(config.train.get("shuffle", True)),
-            num_workers=int(config.train.num_workers),
-            pin_memory=bool(config.train.get("pin_memory", False)),
-            drop_last=True,
-            collate_fn=build_dense_heatmap_batch,
+            **loader_kwargs,
         )
 
     def _merge_batches(self, *batches: ModelBatch) -> ModelBatch:
@@ -734,7 +774,7 @@ class Phase2CraftRunner(TrainerRunner):
             if dataset_name == "icdar2015":
                 synth_loader = self._make_mixed_synth_loader(config)
                 if synth_loader is not None:
-                    synth_iterator = itertools.cycle(synth_loader)
+                    synth_iterator = self._infinite_batches(synth_loader)
 
             criterion = self._build_criterion(config)
             optimizer = torch.optim.AdamW(
@@ -827,7 +867,7 @@ class Phase2CraftRunner(TrainerRunner):
             fast_interval = int(getattr(config.eval.fast, "interval", 0))
             full_interval = int(getattr(config.eval.full, "interval", 0))
 
-            iterator = itertools.cycle(loader)
+            iterator = self._infinite_batches(loader)
             model.train()
             started_at = time.monotonic()
             started_step = state.step
