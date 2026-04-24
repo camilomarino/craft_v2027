@@ -2,15 +2,15 @@
 
 This training stack starts from two upstream references:
 
-1. the official Clova AI CRAFT repository for inference and paper intent,
+1. the official Clova AI CRAFT repository for paper intent,
 2. the EasyOCR CRAFT trainer code as the runnable training baseline.
 
 ## Current Position
 
 The baseline remains EasyOCR-derived because it already provides a working two-stage training path. The repo has been reorganized so that:
 
-- `inference/` keeps the upstream-style inference surface,
 - `training/craft/` owns baseline reproduction and research changes,
+- `training/phase2/` and `training/phase3/` own the newer model-family experiments,
 - `data/raw/...` is the official repo-local dataset contract.
 
 ## Dataset Provenance For The Current Baseline

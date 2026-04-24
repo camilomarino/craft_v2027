@@ -1,4 +1,4 @@
-# Repo-wide environment validated for the current CRAFT baseline/modern stack.
+# Repo-wide environment validated for the current CRAFT phase stack.
 # Install from the repository root with:
 #   pip install -r requirements.txt
 
@@ -7,6 +7,10 @@
 # Notebook / visualization helpers used in training/docs and local inspection.
 matplotlib==3.10.8
 notebook==7.5.5
+
+# Phase-3 ConvNeXtV2 backbones are loaded lazily from Hugging Face.
+transformers==4.44.2
+safetensors==0.4.5
 
 # wandb==0.12.9 still requires the legacy pkg_resources/protobuf stack.
 protobuf==3.20.3

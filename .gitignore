@@ -1,19 +1,33 @@
 *.pyc
+__pycache__/
 *.swp
 *.pkl
 *.pth
 result*
 weights*
 .pytest_cache/
+.ipynb_checkpoints/
+
+# Dataset payloads live outside the repo-local code history.
 data/raw/**
 !data/raw/.gitkeep
 !data/raw/
 data/external/**
 !data/external/.gitkeep
+
+# Training artifacts and generated package metadata.
 training/craft/exp/*
 !training/craft/exp/.gitkeep
 training/craft/vis_result/
 training/craft/src/craft_lab.egg-info/
-training/craft_modern/exp/
-training/craft_modern/vis_result/
+
+# Phase-specific long-run outputs and checkpoints.
+training/phase2/exp
+training/phase2/exp/
+training/phase2/vis_result
+training/phase2/vis_result/
+training/phase3/exp
+training/phase3/exp/
+training/phase3/vis_result
+training/phase3/vis_result/
 .codex

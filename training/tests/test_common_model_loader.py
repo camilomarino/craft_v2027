@@ -9,7 +9,7 @@ import torch
 from training.common import build_model_from_family, load_model_for_eval
 from training.common.interfaces import DetectorModel
 from training.craft.src.craftlab.models import CraftBaseModel
-from training.craft_modern.config.load_config import ConfigNode, load_config
+from training.phase2.config.load_config import ConfigNode, load_config
 
 
 class CommonModelLoaderTests(unittest.TestCase):

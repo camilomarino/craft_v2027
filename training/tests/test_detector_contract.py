@@ -15,7 +15,7 @@ from training.common.interfaces import (
 )
 from training.common.postprocessing import HeatmapWordPostprocessConfig
 from training.craft.src.craftlab.models.craft_base import CraftBaseModel
-from training.craft_modern.models import CraftPhase2Model
+from training.phase2.models import CraftPhase2Model
 
 
 class ContractDummyDetector(DetectorModel):

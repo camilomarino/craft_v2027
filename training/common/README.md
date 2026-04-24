@@ -160,13 +160,15 @@ For the full step-by-step model integration guide, see [../docs/ADDING_MODEL.md]
 This allows:
 
 - `training/craft/` to expose `char_heatmap + affinity_heatmap + word_boxes`,
-- a future `craft_modern` to add real character boxes,
+- `training/phase2/` to improve the CRAFT/VGG recipe,
+- `training/phase3/` to experiment with ConvNeXt-style CRAFT variants,
 - a future non-CRAFT model to keep the same top-level contract while still sharing the same post-processing and evaluation surfaces.
 
 ## Intended Structure
 
-- `training/craft/`: frozen baseline implementation.
-- future `training/craft_modern/`: improved CRAFT-family implementation with better recipes/data.
+- `training/craft/`: phase 1 / frozen baseline implementation.
+- `training/phase2/`: improved CRAFT-family implementation with better recipes/data.
+- `training/phase3/`: architecture-changing CRAFT-family experiments.
 - future `training/<new_model>/`: alternative detector family such as DBNet or FAST.
 
 The point is to let all of them share the same high-level orchestration without forcing identical internal architectures.

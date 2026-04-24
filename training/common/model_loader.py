@@ -34,7 +34,13 @@ def _build_craft_base(config: Any) -> DetectorModel:
 
 
 def _build_craft_phase2(config: Any) -> DetectorModel:
-    from training.craft_modern.train import build_model
+    from training.phase2.train import build_model
+
+    return build_model(config)
+
+
+def _build_craft_phase3_convnext(config: Any) -> DetectorModel:
+    from training.phase3.train import build_model
 
     return build_model(config)
 
@@ -42,6 +48,7 @@ def _build_craft_phase2(config: Any) -> DetectorModel:
 MODEL_BUILDERS: dict[str, ModelBuilder] = {
     "craft_base": _build_craft_base,
     "craft_phase2": _build_craft_phase2,
+    "craft_phase3_convnext": _build_craft_phase3_convnext,
 }
 
 

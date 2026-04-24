@@ -170,3 +170,108 @@ class Maploss_v3(nn.Module):
         )
 
         return char_loss + affi_loss
+
+
+class Maploss_v4(nn.Module):
+    def __init__(
+        self,
+        *,
+        loss_type="mse_smooth_l1",
+        char_weight=1.0,
+        affinity_weight=1.0,
+        smooth_l1_beta=0.1,
+        mse_weight=0.5,
+        smooth_l1_weight=0.5,
+    ):
+        super(Maploss_v4, self).__init__()
+        self.loss_type = str(loss_type)
+        self.char_weight = float(char_weight)
+        self.affinity_weight = float(affinity_weight)
+        self.smooth_l1_beta = float(smooth_l1_beta)
+        self.mse_weight = float(mse_weight)
+        self.smooth_l1_weight = float(smooth_l1_weight)
+
+    def _pixel_loss(self, pred_score, label_score):
+        if self.loss_type == "mse":
+            return torch.nn.functional.mse_loss(
+                pred_score, label_score, reduction="none"
+            )
+        if self.loss_type == "smooth_l1":
+            return torch.nn.functional.smooth_l1_loss(
+                pred_score,
+                label_score,
+                reduction="none",
+                beta=self.smooth_l1_beta,
+            )
+        if self.loss_type == "mse_smooth_l1":
+            mse_loss = torch.nn.functional.mse_loss(
+                pred_score, label_score, reduction="none"
+            )
+            smooth_loss = torch.nn.functional.smooth_l1_loss(
+                pred_score,
+                label_score,
+                reduction="none",
+                beta=self.smooth_l1_beta,
+            )
+            return self.mse_weight * mse_loss + self.smooth_l1_weight * smooth_loss
+        raise ValueError(f"Unknown maploss_v4 loss_type: {self.loss_type}")
+
+    def single_image_loss(self, pre_loss, loss_label, neg_rto, n_min_neg):
+        batch_size = pre_loss.shape[0]
+        positive_loss, negative_loss = 0, 0
+        for single_loss, single_label in zip(pre_loss, loss_label):
+            pos_pixel = (single_label >= 0.1).float()
+            n_pos_pixel = torch.sum(pos_pixel)
+            pos_loss_region = single_loss * pos_pixel
+            positive_loss += torch.sum(pos_loss_region) / max(n_pos_pixel, 1e-12)
+
+            neg_pixel = (single_label < 0.1).float()
+            n_neg_pixel = torch.sum(neg_pixel)
+            neg_loss_region = single_loss * neg_pixel
+
+            if n_pos_pixel != 0:
+                if n_neg_pixel < neg_rto * n_pos_pixel:
+                    negative_loss += torch.sum(neg_loss_region) / max(
+                        n_neg_pixel, 1e-12
+                    )
+                else:
+                    n_hard_neg = max(n_min_neg, neg_rto * n_pos_pixel)
+                    n_hard_neg = min(int(n_hard_neg), int(neg_loss_region.numel()))
+                    negative_loss += (
+                        torch.sum(torch.topk(neg_loss_region.view(-1), n_hard_neg)[0])
+                        / n_hard_neg
+                    )
+            else:
+                n_hard_neg = min(int(n_min_neg), int(neg_loss_region.numel()))
+                negative_loss += (
+                    torch.sum(torch.topk(neg_loss_region.view(-1), n_hard_neg)[0])
+                    / n_hard_neg
+                )
+
+        return (positive_loss + negative_loss) / batch_size
+
+    def forward(
+        self,
+        region_scores_label,
+        affinity_scores_label,
+        region_scores_pre,
+        affinity_scores_pre,
+        mask,
+        neg_rto,
+        n_min_neg,
+    ):
+        assert (
+            region_scores_label.size() == region_scores_pre.size()
+            and affinity_scores_label.size() == affinity_scores_pre.size()
+        )
+        loss_region = self._pixel_loss(region_scores_pre, region_scores_label) * mask
+        loss_affinity = (
+            self._pixel_loss(affinity_scores_pre, affinity_scores_label) * mask
+        )
+        char_loss = self.single_image_loss(
+            loss_region, region_scores_label, neg_rto, n_min_neg
+        )
+        affi_loss = self.single_image_loss(
+            loss_affinity, affinity_scores_label, neg_rto, n_min_neg
+        )
+        return self.char_weight * char_loss + self.affinity_weight * affi_loss

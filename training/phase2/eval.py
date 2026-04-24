@@ -1,0 +1,101 @@
+from __future__ import annotations
+
+import argparse
+import json
+from typing import Any
+
+import torch
+import yaml
+
+from training.common import (
+    PolygonIoUEvaluator,
+    evaluate_samples,
+    load_eval_samples,
+    load_model_for_eval,
+)
+from training.phase2.config.load_config import ConfigNode, load_config
+
+
+def parse_override_assignment(assignment: str) -> tuple[list[str], Any]:
+    if "=" not in assignment:
+        raise ValueError(
+            f"Invalid override '{assignment}'. Expected KEY=VALUE syntax."
+        )
+
+    key, raw_value = assignment.split("=", 1)
+    key = key.strip()
+    if not key:
+        raise ValueError(
+            f"Invalid override '{assignment}'. Override key must not be empty."
+        )
+    return key.split("."), yaml.safe_load(raw_value)
+
+
+def apply_overrides(config: dict[str, Any], overrides: list[str]) -> dict[str, Any]:
+    for assignment in overrides:
+        path, value = parse_override_assignment(assignment)
+        node = config
+        for key in path[:-1]:
+            current = node.get(key)
+            if current is None:
+                node[key] = {}
+                current = node[key]
+            elif not isinstance(current, dict):
+                raise ValueError(
+                    "Cannot set override on non-mapping path "
+                    f"'{'.'.join(path[:-1])}'."
+                )
+            node = current
+        node[path[-1]] = value
+    return config
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Phase-2 CRAFT evaluation")
+    parser.add_argument("--yaml", required=True, help="Config path relative to config/")
+    parser.add_argument(
+        "--checkpoint", required=True, help="Checkpoint to load before evaluation."
+    )
+    parser.add_argument(
+        "--set",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="Override config values using dotted KEY=VALUE assignments.",
+    )
+    args = parser.parse_args()
+
+    try:
+        config_data = apply_overrides(load_config(args.yaml), args.set)
+    except ValueError as exc:
+        parser.error(str(exc))
+
+    config = ConfigNode(config_data)
+    device = torch.device(config.train.device)
+    model = load_model_for_eval(
+        "craft_phase2",
+        config=config,
+        checkpoint_path=args.checkpoint,
+        map_location=device,
+        strict=bool(config.train.get("strict_checkpoint_load", True)),
+        device=device,
+    )
+    samples = load_eval_samples(
+        str(config.eval.dataset_name),
+        root=config.eval.root,
+        split=str(getattr(config.eval, "split", "test")),
+    )
+    metrics = evaluate_samples(
+        model,
+        samples,
+        device=device,
+        canvas_size=int(config.eval.canvas_size),
+        mag_ratio=float(config.eval.mag_ratio),
+        evaluator=PolygonIoUEvaluator(),
+    )
+    print(json.dumps(metrics, indent=2, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

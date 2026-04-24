@@ -2,7 +2,7 @@
 
 `craft-lab` is the active dataset/train/eval workspace for this repository.
 
-This subtree should be treated as the **baseline CRAFT family implementation**. General roadmaps and cross-model interfaces live one level up under `training/`.
+This subtree should be treated as the **Phase 1 / baseline CRAFT family implementation**. General roadmaps and cross-model interfaces live one level up under `training/`.
 
 ## Scope
 
@@ -12,6 +12,17 @@ This subtree owns:
 - declarative experiment plans,
 - baseline training and evaluation orchestration,
 - the reusable code needed to evolve the baseline without piling on more bash entrypoints.
+
+## What This Phase Provides
+
+- Frozen reference line for CRAFT/EasyOCR-style training.
+- Legacy VGG/CRAFT architecture and runner behavior kept stable for comparison.
+- Dataset registry and provenance manifests used by the later phases.
+- Baseline metrics and checkpoints that define whether phase 2 and phase 3 are
+  improving the system or only changing it.
+
+Phase 1 is not the place for new architecture or training-recipe experiments.
+Those belong in `training/phase2/` or `training/phase3/`.
 
 ## Runtime Layout
 
@@ -94,7 +105,7 @@ Override those env vars if needed, and use `--mode auto|hardlink|symlink|copy` w
 
 - `python3` may not include the trainer dependencies; pass `PYTHON=/path/to/env/python` when needed.
 - Real training still assumes CUDA-capable execution.
-- Legacy `inference/` remains outside this subtree on purpose.
+- Evaluation should go through the training/common loader or the phase-specific eval entrypoints.
 
 ## References
 
