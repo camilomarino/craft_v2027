@@ -44,6 +44,13 @@ does not yet have a full trained checkpoint. The next intended run is
 The ConvNeXtV2-Tiny checkpoint has been downloaded into the local Hugging Face
 cache. Full configs should now load it offline after the first download.
 
+The latest short `synth_full` GPU check used the real full config with eval and
+checkpoint writes disabled for 20 steps. It completed successfully on `cuda:0`.
+Startup took roughly 1-2 minutes because SynthText metadata is loaded for the
+multiscale loaders; once warm, most steps were roughly `0.27-0.35s`, with
+occasional dataloader stalls. This is acceptable for launch, but should be
+monitored in the first long run.
+
 ## Training Stages
 
 - `synth_full`: ConvNeXtV2 CRAFT pretraining on SynthText. The default config
@@ -71,6 +78,7 @@ training/phase3/exp/synth_full/best_checkpoint.pth
 - `model.use_hf_backbone: true`
 - `model.pretrained_name: facebook/convnextv2-tiny-22k-224`
 - `criterion: maploss_v4`
+- `loss_type: mse_smooth_l1`
 - `batch_size: 12`
 - `num_workers: 8`
 - `amp: true`
@@ -82,7 +90,9 @@ training/phase3/exp/synth_full/best_checkpoint.pth
 - `word_crops.step_probability: 0.20`
 - `word_crops.cache_synthtext: false`
 - `multiscale.enabled: true`
+- `multiscale.sizes: 512, 768, 1024, 2048`
 - `save_every_n_steps: 250`
+- `keep_step_checkpoints: false`
 - `eval.fast.interval: 250`
 - `eval.full.interval: 10000`
 - `early_stopping: false`
@@ -90,6 +100,8 @@ training/phase3/exp/synth_full/best_checkpoint.pth
 `icdar2015_full`:
 
 - `criterion: maploss_v4`
+- `loss_type: mse_smooth_l1`
+- `init_checkpoint_path: training/phase3/exp/synth_full/best_checkpoint.pth`
 - `real_batch_size: 16`
 - `synth_batch_size: 4`
 - `real_num_workers: 4`
@@ -109,6 +121,8 @@ training/phase3/exp/synth_full/best_checkpoint.pth
 - `teacher_refresh_interval: 250`
 - `refresh_teacher_from_student: true`
 - `save_every_n_steps: 250`
+- `keep_step_checkpoints: true`
+- `collapse_guard_enabled: true`
 - `eval.full.interval: 250`
 - `early_stopping: false`
 

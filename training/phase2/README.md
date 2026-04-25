@@ -30,6 +30,14 @@ recall    0.7978
 hmean     0.8302
 ```
 
+Final step-25000 checkpoint metrics were slightly lower but close:
+
+```text
+precision 0.8624
+recall    0.7935
+hmean     0.8265
+```
+
 This is stronger than the local legacy CRAFT baseline and slightly above the
 local EasyOCR/runtime `craft_mlt_25k.pth` measurement in hmean. The remaining
 gap to the EasyOCR trainer README number is mainly precision, not recall.
@@ -63,27 +71,37 @@ gap to the EasyOCR trainer README number is mainly precision, not recall.
 
 `synth_full`:
 
+- `model.pretrained: true`
 - `criterion: maploss_v3`
 - `batch_size: 12`
 - `num_workers: 8`
+- `amp: true`
+- `amp_init_scale: 256`
 - `save_every_n_steps: 250`
+- `keep_step_checkpoints: false`
 - `eval.fast.interval: 250`
 - `eval.full.interval: 10000`
 - `early_stopping: false`
 
 `icdar2015_full`:
 
+- `model.pretrained: false`
+- `init_checkpoint_path: training/phase2/exp/synth_full/best_checkpoint.pth`
 - `criterion: maploss_v2`
 - `real_batch_size: 16`
 - `synth_batch_size: 4`
 - `real_num_workers: 4`
 - `synth_num_workers: 8`
+- `amp: true`
+- `amp_init_scale: 256`
 - `pseudo_cache.enabled: true`
 - `pseudo_cache.prefill_before_training: true`
 - `pseudo_cache.async_updates: true`
 - `teacher_update_policy: on_full_eval_accept`
 - `teacher_refresh_interval: 250`
 - `save_every_n_steps: 250`
+- `keep_step_checkpoints: true`
+- `collapse_guard_enabled: true`
 - `eval.full.interval: 250`
 - `early_stopping: false`
 
@@ -118,6 +136,17 @@ Full runs should be launched deliberately, preferably in tmux:
 python -m training.phase2.train --yaml=synth_full
 python -m training.phase2.train --yaml=icdar2015_full
 ```
+
+## Runtime Notes
+
+- Phase 2 intentionally does not use multiscale training, word-crop auxiliary
+  batches, or a new decoder. Those experiments belong in phase 3+.
+- ICDAR pseudo-labels are cached and refreshed asynchronously; SynthText uses
+  ground-truth character boxes directly.
+- Teacher refresh is accepted only after full-eval checks under
+  `teacher_update_policy: on_full_eval_accept`.
+- `max_steps` counts optimizer updates. Early stopping is disabled in full
+  configs; collapse guard remains enabled for obviously broken fine-tunes.
 
 ## Boundaries
 
