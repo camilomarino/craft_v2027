@@ -860,10 +860,15 @@ def _pad_word_targets(
     target_height: int,
     max_width: int,
     mean: Any | None,
+    random_horizontal_offset: bool = False,
+    supervise_padding: bool = False,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     height, width = image.shape[:2]
     top = max((target_height - height) // 2, 0)
-    left = 0
+    copy_h = min(height, target_height)
+    copy_w = min(width, max_width)
+    max_left = max(max_width - copy_w, 0)
+    left = random.randint(0, max_left) if random_horizontal_offset and max_left > 0 else 0
     image_canvas = _fill_canvas(
         (target_height, max_width, 3),
         image.dtype,
@@ -882,10 +887,8 @@ def _pad_word_targets(
     confidence_canvas = _fill_canvas(
         (target_height, max_width),
         confidence_mask.dtype,
-        0.0,
+        1.0 if supervise_padding else 0.0,
     )
-    copy_h = min(height, target_height)
-    copy_w = min(width, max_width)
     image_canvas[top : top + copy_h, left : left + copy_w] = image[:copy_h, :copy_w]
     region_canvas[top : top + copy_h, left : left + copy_w] = region_score[:copy_h, :copy_w]
     affinity_canvas[top : top + copy_h, left : left + copy_w] = affinity_score[:copy_h, :copy_w]
@@ -903,6 +906,8 @@ def _build_word_crop_arrays(
     target_height: int,
     max_width: int,
     mean: Any | None,
+    random_horizontal_offset: bool = False,
+    supervise_padding: bool = False,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     word_image, matrix, horizontal_text_bool = _word_crop_transform(
         image,
@@ -938,6 +943,8 @@ def _build_word_crop_arrays(
         target_height=target_height,
         max_width=max_width,
         mean=mean,
+        random_horizontal_offset=random_horizontal_offset,
+        supervise_padding=supervise_padding,
     )
 
 
@@ -962,6 +969,21 @@ class Phase3WordCropDataset(Dataset):
         self.target_height = _cfg_int(word_crops, "target_height", 128)
         self.max_width = _cfg_int(word_crops, "max_width", 512)
         self.min_confidence = float(_cfg_get(word_crops, "min_confidence", 1.0))
+        self.random_horizontal_offset = _cfg_bool(
+            word_crops,
+            "random_horizontal_offset",
+            False,
+        )
+        self.supervise_padding = _cfg_bool(
+            word_crops,
+            "supervise_padding",
+            False,
+        )
+        self.blank_probability = max(
+            0.0,
+            min(float(_cfg_get(word_crops, "blank_probability", 0.0)), 1.0),
+        )
+        self.blank_image_value = str(_cfg_get(word_crops, "blank_image_value", "zero"))
         cache_dir = _cfg_get(word_crops, "cache_dir", None)
         self.cache_enabled = bool(cache_dir)
         self.cache_dir = Path(str(cache_dir)) if cache_dir else Path()
@@ -982,7 +1004,11 @@ class Phase3WordCropDataset(Dataset):
         return (
             self.cache_dir
             / self.dataset_name
-            / f"h{self.target_height}_w{self.max_width}"
+            / (
+                f"h{self.target_height}_w{self.max_width}"
+                f"_pad{int(self.supervise_padding)}"
+                f"_off{int(self.random_horizontal_offset)}"
+            )
         )
 
     def _manifest_dir(self) -> Path:
@@ -1112,6 +1138,34 @@ class Phase3WordCropDataset(Dataset):
             metadata={"word_crop_valid": False},
         )
 
+    def _blank_negative_sample(self, index: int) -> dict[str, Any]:
+        if self.blank_image_value == "mean":
+            image = _fill_canvas(
+                (self.target_height, self.max_width, 3),
+                np.dtype("uint8"),
+                _mean_rgb_pad_value(self.mean),
+            )
+        elif self.blank_image_value == "zero":
+            image = np.zeros((self.target_height, self.max_width, 3), dtype=np.uint8)
+        else:
+            raise ValueError(
+                "word_crops.blank_image_value must be either 'zero' or 'mean'."
+            )
+        zeros = np.zeros((self.target_height, self.max_width), dtype=np.float32)
+        confidence = np.ones((self.target_height, self.max_width), dtype=np.float32)
+        return self._to_sample(
+            (image, zeros, zeros, confidence),
+            index=index,
+            metadata={
+                "word_crop_valid": False,
+                "word_crop_blank": True,
+                "word_crop_confidence": 1.0,
+            },
+        )
+
+    def _should_emit_blank_negative(self) -> bool:
+        return self.blank_probability > 0.0 and random.random() < self.blank_probability
+
 
 class Phase3SynthTextWordCropDataset(Phase3WordCropDataset):
     dataset_name = "synthtext_word"
@@ -1198,6 +1252,8 @@ class Phase3SynthTextWordCropDataset(Phase3WordCropDataset):
             target_height=self.target_height,
             max_width=self.max_width,
             mean=self.mean,
+            random_horizontal_offset=self.random_horizontal_offset,
+            supervise_padding=self.supervise_padding,
         )
         return arrays, {
             "source_image_index": int(image_index),
@@ -1210,6 +1266,8 @@ class Phase3SynthTextWordCropDataset(Phase3WordCropDataset):
     def __getitem__(self, index: int) -> dict[str, Any]:
         if self._total_words <= 0:
             return self._dummy_sample(index)
+        if self._should_emit_blank_negative():
+            return self._blank_negative_sample(index)
         image_index, word_offset = self._locate(index)
         cache_key = f"img{image_index}_word{word_offset}"
         cache_path = self._cache_path(cache_key, "gt")
@@ -1364,6 +1422,8 @@ class Phase3IcdarWordCropDataset(Phase3WordCropDataset):
             target_height=self.target_height,
             max_width=self.max_width,
             mean=self.mean,
+            random_horizontal_offset=self.random_horizontal_offset,
+            supervise_padding=self.supervise_padding,
         )
         self._write_cache(cache_path, arrays, metadata=metadata)
         return arrays, metadata
@@ -1469,6 +1529,8 @@ class Phase3IcdarWordCropDataset(Phase3WordCropDataset):
 
     def __getitem__(self, index: int) -> dict[str, Any]:
         self._refresh_manifest_candidates()
+        if self._should_emit_blank_negative():
+            return self._blank_negative_sample(index)
         if self._manifest_candidates:
             entry = self._nearest_manifest_entry(index)
             if entry is None:
@@ -1620,6 +1682,16 @@ def build_icdar2015_train_dataset(config: Any) -> Dataset:
         )
         pseudo_cache["word_crop_min_confidence"] = float(
             _cfg_get(word_crops, "min_confidence", 1.0)
+        )
+        pseudo_cache["word_crop_random_horizontal_offset"] = _cfg_bool(
+            word_crops,
+            "random_horizontal_offset",
+            False,
+        )
+        pseudo_cache["word_crop_supervise_padding"] = _cfg_bool(
+            word_crops,
+            "supervise_padding",
+            False,
         )
     dataset_kwargs = {
         "data_dir": data.root,

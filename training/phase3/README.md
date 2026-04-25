@@ -259,6 +259,10 @@ train:
     target_height: 128       # same canonical height used by pseudo-labeling
     max_width: 512
     min_confidence: 1.0
+    random_horizontal_offset: true
+    supervise_padding: true
+    blank_probability: 0.05
+    blank_image_value: "zero"
 ```
 
 The word-crop batch size is fixed and independent of the full-image multiscale
@@ -291,6 +295,30 @@ bbox, character bboxes, confidence, and pseudo-cache version. ICDAR entries are
 keyed by pseudo-cache version, so they refresh naturally as the EMA teacher
 updates.
 
+Current word-crop padding policy: crops are scaled to `target_height=128`, then
+placed at a random horizontal offset inside `max_width=512` whenever the word
+fits completely. Image padding uses the dataset mean, region/affinity targets
+stay zero, and `supervise_padding: true` sets the confidence mask to one over
+the padded area. The unused canvas therefore becomes explicit negative
+supervision instead of being ignored by the loss. A random 20k-image SynthText
+estimate on the current dataset showed this matters:
+
+```text
+word crops sampled: 169582
+width == 512:       21.6%
+width < 480:        75.0%
+median width:       337 px
+median pad:         34.2% of the 512-wide canvas
+mean pad:           33.2% of the 512-wide canvas
+```
+
+The full configs also use `blank_probability: 0.05`: on 5% of word-crop samples
+the branch receives a zero-valued image with zero region/affinity targets and
+confidence one everywhere. This keeps the word-crop branch from becoming a
+"there is always text" specialist. Keep this probability small unless an
+ablation shows otherwise; too many blank word crops could reduce the branch's
+value for small-character recall.
+
 Eval/inference:
 
 - raw images are resized with preserved aspect ratio,
@@ -318,6 +346,10 @@ pretraining regime, not a hard detector input-size requirement.
   the 50k-step run.
 - `data.resize.mode: keep_ratio_pad` is active in full and smoke configs; square
   distortion is not used.
+- After the current 50k SynthText run finishes, run a threshold grid on ICDAR13
+  and ICDAR15 before judging the checkpoint. Sweep at least
+  `text_threshold`, `link_threshold`, and `low_text`; the current fixed
+  thresholds may be favoring recall over precision for phase3.
 
 ## Entrypoints
 

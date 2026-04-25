@@ -105,6 +105,12 @@ class AsyncPseudoLabelIcdarDataset(CustomDataset):
         self._word_crop_min_confidence = float(
             _cfg_get(pseudo_cache, "word_crop_min_confidence", 1.0)
         )
+        self._word_crop_random_horizontal_offset = bool(
+            _cfg_get(pseudo_cache, "word_crop_random_horizontal_offset", False)
+        )
+        self._word_crop_supervise_padding = bool(
+            _cfg_get(pseudo_cache, "word_crop_supervise_padding", False)
+        )
         self._cache_lock = threading.Lock()
         self._request_cv = threading.Condition()
         self._stop_requested = False
@@ -503,7 +509,11 @@ class AsyncPseudoLabelIcdarDataset(CustomDataset):
         return (
             self._word_crop_cache_dir
             / "icdar2015_word"
-            / f"h{self._word_crop_target_height}_w{self._word_crop_max_width}"
+            / (
+                f"h{self._word_crop_target_height}_w{self._word_crop_max_width}"
+                f"_pad{int(self._word_crop_supervise_padding)}"
+                f"_off{int(self._word_crop_random_horizontal_offset)}"
+            )
         )
 
     def _word_crop_manifest_dir(self) -> Path:
@@ -628,6 +638,10 @@ class AsyncPseudoLabelIcdarDataset(CustomDataset):
                             target_height=self._word_crop_target_height,
                             max_width=self._word_crop_max_width,
                             mean=self.mean,
+                            random_horizontal_offset=(
+                                self._word_crop_random_horizontal_offset
+                            ),
+                            supervise_padding=self._word_crop_supervise_padding,
                         )
                         self._write_word_crop_arrays(
                             cache_path,

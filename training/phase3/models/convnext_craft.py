@@ -438,8 +438,16 @@ class ConvNextCraftModel(DetectorModel):
         return self.forward_eval(batch)
 
     def _forward_impl(self, batch: ModelBatch) -> ModelOutputs:
-        features = self.encoder(batch.images)
-        logits, decoder_feature = self.decoder(batch.images, features)
+        device_type = batch.images.device.type
+        autocast_enabled = bool(self.amp) and device_type == "cuda"
+        forward_context = (
+            torch.autocast(device_type=device_type, enabled=autocast_enabled)
+            if device_type in {"cuda", "cpu"}
+            else nullcontext()
+        )
+        with forward_context:
+            features = self.encoder(batch.images)
+            logits, decoder_feature = self.decoder(batch.images, features)
         char_heatmap = logits[:, 0:1, :, :]
         affinity_heatmap = logits[:, 1:2, :, :]
         return ModelOutputs(

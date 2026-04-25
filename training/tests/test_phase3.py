@@ -16,6 +16,7 @@ from training.phase3 import Phase3CraftRunner
 from training.phase3.config.load_config import ConfigNode, load_config
 from training.phase3.datasets.adapters import (
     Phase3IcdarWordCropDataset,
+    Phase3WordCropDataset,
     _build_word_crop_arrays,
     _resize_targets_keep_ratio_pad,
 )
@@ -248,6 +249,71 @@ class CraftModernPhase3Tests(unittest.TestCase):
         self.assertEqual(float(confidence[:, :100].max()), 1.0)
         self.assertEqual(float(confidence[:, 120:].max()), 0.0)
 
+    def test_word_crop_can_randomize_offset_and_supervise_padding(self) -> None:
+        image = np.full((48, 96, 3), 200, dtype=np.uint8)
+        word_bbox = np.array([[8, 12], [88, 12], [88, 36], [8, 36]], dtype=np.float32)
+        char_boxes = np.array(
+            [
+                [[8, 12], [28, 12], [28, 36], [8, 36]],
+                [[28, 12], [48, 12], [48, 36], [28, 36]],
+                [[48, 12], [68, 12], [68, 36], [48, 36]],
+                [[68, 12], [88, 12], [88, 36], [68, 36]],
+            ],
+            dtype=np.float32,
+        )
+        gaussian_builder = GaussianBuilder(32, 6, [0.5, 0.5], [0.5, 0.5])
+        with patch("training.phase3.datasets.adapters.random.randint", return_value=11):
+            word_image, region, affinity, confidence = _build_word_crop_arrays(
+                image=image,
+                word_bbox=word_bbox,
+                char_boxes=char_boxes,
+                word="test",
+                gaussian_builder=gaussian_builder,
+                target_height=32,
+                max_width=128,
+                mean=[0.5, 0.5, 0.5],
+                random_horizontal_offset=True,
+                supervise_padding=True,
+            )
+
+        self.assertEqual(word_image.shape, (32, 128, 3))
+        self.assertTrue(np.all(word_image[:, :11] == 128))
+        self.assertTrue(np.all(region[:, :11] == 0.0))
+        self.assertTrue(np.all(affinity[:, :11] == 0.0))
+        self.assertTrue(np.all(confidence == 1.0))
+        self.assertGreater(float(region[:, 11:].max()), 0.0)
+
+    def test_blank_word_crop_sample_is_fully_negative(self) -> None:
+        class TestWordCropDataset(Phase3WordCropDataset):
+            dataset_name = "test_word"
+
+        dataset = TestWordCropDataset(
+            output_size=64,
+            mean=[0.485, 0.456, 0.406],
+            variance=[0.229, 0.224, 0.225],
+            gauss_init_size=32,
+            gauss_sigma=6,
+            enlarge_region=[0.5, 0.5],
+            enlarge_affinity=[0.5, 0.5],
+            word_crops=ConfigNode(
+                {
+                    "target_height": 32,
+                    "max_width": 128,
+                    "blank_image_value": "zero",
+                }
+            ),
+        )
+        sample = dataset._blank_negative_sample(7)
+
+        self.assertEqual(sample["image"].shape, (3, 32, 128))
+        self.assertEqual(sample["char_heatmap"].shape, (16, 64))
+        self.assertEqual(sample["affinity_heatmap"].shape, (16, 64))
+        self.assertTrue(torch.all(sample["char_heatmap"] == 0))
+        self.assertTrue(torch.all(sample["affinity_heatmap"] == 0))
+        self.assertTrue(torch.all(sample["confidence_mask"] == 1))
+        self.assertTrue(sample["metadata"]["word_crop_blank"])
+        self.assertFalse(sample["metadata"]["word_crop_valid"])
+
     def test_icdar_pseudo_cache_writes_valid_word_crop_manifest(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
@@ -446,6 +512,25 @@ class CraftModernPhase3Tests(unittest.TestCase):
         self.assertEqual(outputs.affinity_heatmap.shape, (2, 1, 32, 32))
         self.assertEqual(outputs.features["decoder"].shape[-2:], (32, 32))
         self.assertEqual(outputs.metadata["output_stride"], 2)
+
+    @unittest.skipUnless(torch.cuda.is_available(), "CUDA autocast test requires GPU")
+    def test_forward_eval_uses_cuda_autocast_when_amp_enabled(self) -> None:
+        raw = load_config("phase3/synth_smoke")
+        raw["model"]["amp"] = True
+        model = build_model(ConfigNode(raw)).to(torch.device("cuda:0"))
+        batch = ConvNextCraftModel.build_batch(
+            torch.randn(1, 3, 64, 64, device=torch.device("cuda:0"))
+        )
+        with patch("torch.autocast", wraps=torch.autocast) as autocast:
+            outputs = model.forward_eval(batch)
+        self.assertTrue(outputs.char_heatmap.is_cuda)
+        self.assertTrue(
+            any(
+                call.kwargs.get("device_type") == "cuda"
+                and call.kwargs.get("enabled") is True
+                for call in autocast.call_args_list
+            )
+        )
 
     def test_decoder_uses_groupnorm_and_small_heatmap_head_init(self) -> None:
         model = build_model(_tiny_phase3_config())

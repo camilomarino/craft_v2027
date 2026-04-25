@@ -76,6 +76,10 @@ train:
     target_height: 128
     max_width: 512
     min_confidence: 1.0
+    random_horizontal_offset: true
+    supervise_padding: true
+    blank_probability: 0.05
+    blank_image_value: "zero"
     max_retries: 128
     cache_dir: "${TRAINING_ROOT}/exp/icdar2015_full_guarded/word_crop_cache"
     cache_synthtext: false

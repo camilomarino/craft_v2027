@@ -69,6 +69,10 @@ train:
     target_height: 128
     max_width: 512
     min_confidence: 1.0
+    random_horizontal_offset: true
+    supervise_padding: true
+    blank_probability: 0.05
+    blank_image_value: "zero"
     max_retries: 64
     cache_synthtext: false
     sources: ["auto"]
