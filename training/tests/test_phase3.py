@@ -3,19 +3,84 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 import torch
+import cv2
+from torch.utils.data import DataLoader
 
 from training.common import build_model_from_family, load_model_for_eval
-from training.common.interfaces import DetectorModel
+from training.common.interfaces import DetectionTarget, DetectorModel, ModelBatch
+from training.phase3 import Phase3CraftRunner
 from training.phase3.config.load_config import ConfigNode, load_config
+from training.phase3.datasets.adapters import (
+    Phase3IcdarWordCropDataset,
+    _build_word_crop_arrays,
+    _resize_targets_keep_ratio_pad,
+)
+from training.phase3.datasets.async_icdar import AsyncPseudoLabelIcdarDataset
 from training.phase3.models import ConvNextCraftModel
+from training.phase3.runner import TrainLoopState
 from training.phase3.train import build_model
+from data.gaussian import GaussianBuilder
 
 
 def _tiny_phase3_config() -> ConfigNode:
     return ConfigNode(load_config("phase3/synth_smoke"))
+
+
+class _Phase3FakeDenseDataset:
+    def __init__(self, *, dataset_name: str) -> None:
+        self.dataset_name = dataset_name
+
+    def __len__(self) -> int:
+        return 4
+
+    def __getitem__(self, index: int) -> dict:
+        return {
+            "image": torch.zeros((3, 64, 64), dtype=torch.float32),
+            "char_heatmap": torch.zeros((32, 32), dtype=torch.float32),
+            "affinity_heatmap": torch.zeros((32, 32), dtype=torch.float32),
+            "confidence_mask": torch.ones((32, 32), dtype=torch.float32),
+            "metadata": {
+                "sample_index": index,
+                "dataset_name": self.dataset_name,
+                "output_size": 64,
+            },
+        }
+
+
+def _collate_fake_dense_batch(samples: list[dict]) -> ModelBatch:
+    images = torch.stack([sample["image"] for sample in samples], dim=0)
+    char = torch.stack([sample["char_heatmap"] for sample in samples], dim=0)
+    affinity = torch.stack([sample["affinity_heatmap"] for sample in samples], dim=0)
+    mask = torch.stack([sample["confidence_mask"] for sample in samples], dim=0)
+    return ModelBatch(
+        images=images,
+        targets=[
+            DetectionTarget(
+                labels={
+                    "char_heatmap": char,
+                    "affinity_heatmap": affinity,
+                },
+                masks={"confidence_mask": mask},
+                metadata={"source_dataset_counts": {}},
+            )
+        ],
+        metadata=[sample["metadata"] for sample in samples],
+    )
+
+
+class _Phase3FakeAdapter:
+    def build_train_dataset(self, config):
+        return _Phase3FakeDenseDataset(dataset_name=str(config.data.dataset_name))
+
+    def collate_batch(self, samples):
+        return _collate_fake_dense_batch(samples)
+
+    def build_eval_dataset(self, config):
+        return []
 
 
 class CraftModernPhase3Tests(unittest.TestCase):
@@ -31,10 +96,343 @@ class CraftModernPhase3Tests(unittest.TestCase):
         self.assertEqual(config.train.layer_decay, 0.8)
         self.assertIn("/training/phase3/exp", config.train.log_path)
 
+    def test_phase3_icdar_config_uses_guarded_control_interval(self) -> None:
+        config = ConfigNode(load_config("phase3/icdar2015_full"))
+        runner = Phase3CraftRunner()
+        self.assertEqual(config.train.control_interval, 250)
+        self.assertEqual(runner._save_interval(config), 250)
+        self.assertEqual(runner._full_eval_interval(config), 250)
+        self.assertEqual(config.train.teacher_update_policy, "on_full_eval_accept")
+        self.assertTrue(config.train.collapse_guard_enabled)
+        self.assertEqual(config.train.scheduler, "legacy_step_decay")
+        self.assertIn("icdar2015_full_guarded", config.train.log_path)
+
     def test_build_phase3_model_from_smoke_config(self) -> None:
         model = build_model(_tiny_phase3_config())
         self.assertIsInstance(model, DetectorModel)
         self.assertEqual(model.model_name, "craft_phase3_convnext")
+
+    def test_phase3_native_backbone_size_is_configurable(self) -> None:
+        raw = load_config("phase3/synth_smoke")
+        raw["model"]["encoder_depths"] = [1, 1, 1, 1]
+        raw["model"]["encoder_dims"] = [8, 16, 32, 64]
+        raw["model"]["decoder_channels"] = [32, 24, 16, 12, 8]
+        raw["model"]["pyramid_channels"] = 12
+        raw["model"]["detail_channels"] = 8
+        raw["model"]["head_channels"] = 8
+        config = ConfigNode(raw)
+        model = build_model(config)
+        self.assertEqual(model.encoder.channels, [8, 16, 32, 64])
+        batch = ConvNextCraftModel.build_batch(torch.randn(1, 3, 64, 64))
+        outputs = model.forward_train(batch)
+        self.assertEqual(outputs.char_heatmap.shape, (1, 1, 32, 32))
+
+    def test_multiscale_specs_use_constant_pixel_batch_sizes(self) -> None:
+        raw = load_config("phase3/synth_smoke")
+        raw["data"]["output_size"] = 768
+        raw["train"]["batch_size"] = 12
+        raw["train"]["multiscale"] = {
+            "enabled": True,
+            "base_output_size": 768,
+            "batch_size_policy": "constant_pixels",
+            "sizes": [
+                {"output_size": 512, "weight": 0.1},
+                {"output_size": 768, "weight": 0.3},
+                {"output_size": 1024, "weight": 0.3},
+                {"output_size": 2048, "weight": 0.3},
+            ],
+        }
+        specs = Phase3CraftRunner()._multiscale_specs(
+            ConfigNode(raw),
+            primary_batch_size=12,
+            synth_batch_size=0,
+        )
+        self.assertEqual([spec["output_size"] for spec in specs], [512, 768, 1024, 2048])
+        self.assertEqual([spec["batch_size"] for spec in specs], [27, 12, 7, 2])
+
+    def test_word_crop_batch_size_is_separate_from_multiscale_specs(self) -> None:
+        raw = load_config("phase3/synth_smoke")
+        raw["data"]["output_size"] = 768
+        raw["train"]["batch_size"] = 12
+        raw["train"]["word_crops"] = {
+            "enabled": True,
+            "batch_size": 32,
+        }
+        raw["train"]["multiscale"] = {
+            "enabled": True,
+            "base_output_size": 768,
+            "batch_size_policy": "constant_pixels",
+            "sizes": [
+                {"output_size": 512, "weight": 0.1},
+                {"output_size": 768, "weight": 0.3},
+                {"output_size": 1024, "weight": 0.3},
+                {"output_size": 2048, "weight": 0.3},
+            ],
+        }
+        runner = Phase3CraftRunner()
+        config = ConfigNode(raw)
+        specs = runner._multiscale_specs(
+            config,
+            primary_batch_size=12,
+            synth_batch_size=0,
+        )
+        self.assertTrue(all("word_crop_batch_size" not in spec for spec in specs))
+        self.assertEqual(
+            runner._word_crop_batch_size(
+                config,
+                primary_batch_size=12,
+                synth_batch_size=0,
+            ),
+            32,
+        )
+
+    def test_keep_ratio_resize_pads_without_training_on_padding(self) -> None:
+        image = np.full((20, 40, 3), 200, dtype=np.uint8)
+        region = np.ones((20, 40), dtype=np.float32)
+        affinity = np.ones((20, 40), dtype=np.float32) * 0.5
+        confidence = np.ones((20, 40), dtype=np.float32)
+        resized = _resize_targets_keep_ratio_pad(
+            [image, region, affinity, confidence],
+            output_size=64,
+            mean=[0.5, 0.5, 0.5],
+            resize_config={
+                "mode": "keep_ratio_pad",
+                "pad_image_value": "mean",
+                "pad_confidence_value": 0.0,
+            },
+        )
+        resized_image, resized_region, resized_affinity, resized_confidence = resized
+        self.assertEqual(resized_image.shape, (64, 64, 3))
+        self.assertEqual(resized_region.shape, (64, 64))
+        self.assertEqual(resized_affinity.shape, (64, 64))
+        self.assertEqual(resized_confidence.shape, (64, 64))
+        self.assertTrue(np.all(resized_confidence[:16] == 0.0))
+        self.assertTrue(np.all(resized_confidence[48:] == 0.0))
+        self.assertTrue(np.all(resized_confidence[16:48] == 1.0))
+        self.assertTrue(np.all(resized_image[:16] == 128))
+
+    def test_word_crop_arrays_match_teacher_crop_geometry(self) -> None:
+        image = np.full((48, 96, 3), 200, dtype=np.uint8)
+        word_bbox = np.array([[8, 12], [88, 12], [88, 36], [8, 36]], dtype=np.float32)
+        char_boxes = np.array(
+            [
+                [[8, 12], [28, 12], [28, 36], [8, 36]],
+                [[28, 12], [48, 12], [48, 36], [28, 36]],
+                [[48, 12], [68, 12], [68, 36], [48, 36]],
+                [[68, 12], [88, 12], [88, 36], [68, 36]],
+            ],
+            dtype=np.float32,
+        )
+        gaussian_builder = GaussianBuilder(
+            32,
+            6,
+            [0.5, 0.5],
+            [0.5, 0.5],
+        )
+        word_image, region, affinity, confidence = _build_word_crop_arrays(
+            image=image,
+            word_bbox=word_bbox,
+            char_boxes=char_boxes,
+            word="test",
+            gaussian_builder=gaussian_builder,
+            target_height=32,
+            max_width=128,
+            mean=[0.5, 0.5, 0.5],
+        )
+        self.assertEqual(word_image.shape, (32, 128, 3))
+        self.assertEqual(region.shape, (32, 128))
+        self.assertEqual(affinity.shape, (32, 128))
+        self.assertEqual(confidence.shape, (32, 128))
+        self.assertGreater(float(region.max()), 0.0)
+        self.assertGreater(float(affinity.max()), 0.0)
+        self.assertEqual(float(confidence[:, :100].max()), 1.0)
+        self.assertEqual(float(confidence[:, 120:].max()), 0.0)
+
+    def test_icdar_pseudo_cache_writes_valid_word_crop_manifest(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            image_dir = root / "ch4_training_images"
+            gt_dir = root / "ch4_training_localization_transcription_gt"
+            image_dir.mkdir(parents=True)
+            gt_dir.mkdir(parents=True)
+            image = np.full((32, 64, 3), 200, dtype=np.uint8)
+            cv2.imwrite(str(image_dir / "img_1.jpg"), cv2.cvtColor(image, cv2.COLOR_RGB2BGR))
+            (gt_dir / "gt_img_1.txt").write_text(
+                "0,0,40,0,40,16,0,16,HI\n"
+                "42,0,62,0,62,16,42,16,BAD\n"
+                "0,20,20,20,20,31,0,31,###\n",
+                encoding="utf-8",
+            )
+            pseudo_cache = {
+                "enabled": True,
+                "cache_dir": str(root / "pseudo-cache"),
+                "refresh_device": "cpu",
+                "prefill_before_training": True,
+                "async_updates": False,
+                "word_crop_cache_enabled": True,
+                "word_crop_cache_dir": str(root / "word-crop-cache"),
+                "word_crop_target_height": 32,
+                "word_crop_max_width": 128,
+                "word_crop_min_confidence": 1.0,
+            }
+            aug = ConfigNode(
+                {
+                    "random_scale": {"option": False},
+                    "random_rotate": {"option": False},
+                    "random_crop": {"option": False, "version": "random_resize_crop"},
+                    "random_horizontal_flip": {"option": False},
+                    "random_colorjitter": {"option": False},
+                }
+            )
+            async_dataset = AsyncPseudoLabelIcdarDataset(
+                output_size=64,
+                data_dir=str(root),
+                saved_gt_dir=None,
+                mean=[0.485, 0.456, 0.406],
+                variance=[0.229, 0.224, 0.225],
+                gauss_init_size=32,
+                gauss_sigma=6,
+                enlarge_region=[0.5, 0.5],
+                enlarge_affinity=[0.5, 0.5],
+                aug=aug,
+                vis_test_dir=str(root / "vis"),
+                vis_opt=False,
+                sample=-1,
+                watershed_param={"version": "skimage"},
+                pseudo_vis_opt=False,
+                do_not_care_label=["###", ""],
+                pseudo_cache=pseudo_cache,
+            )
+            payload = (
+                "img_1.jpg",
+                image,
+                np.asarray(
+                    [
+                        [[0, 0], [40, 0], [40, 16], [0, 16]],
+                        [[42, 0], [62, 0], [62, 16], [42, 16]],
+                        [[0, 20], [20, 20], [20, 31], [0, 31]],
+                    ],
+                    dtype=np.float32,
+                ),
+                ["HI", "BAD", "###"],
+                [
+                    np.asarray(
+                        [
+                            [[0, 0], [20, 0], [20, 16], [0, 16]],
+                            [[20, 0], [40, 0], [40, 16], [20, 16]],
+                        ],
+                        dtype=np.float32,
+                    ),
+                    np.asarray(
+                        [
+                            [[42, 0], [49, 0], [49, 16], [42, 16]],
+                            [[49, 0], [56, 0], [56, 16], [49, 16]],
+                            [[56, 0], [62, 0], [62, 16], [56, 16]],
+                        ],
+                        dtype=np.float32,
+                    ),
+                ],
+                ["HI", "BAD"],
+                [1.0, 0.5],
+                [True, True],
+            )
+
+            with patch.object(
+                async_dataset,
+                "_build_pseudo_label_payload",
+                return_value=payload,
+            ):
+                async_dataset.load_data(0)
+            async_dataset.close()
+
+            data = ConfigNode(
+                {
+                    "root": str(root),
+                    "pseudo_cache": {"cache_dir": str(root / "pseudo-cache")},
+                    "do_not_care_label": ["###", ""],
+                    "sample": -1,
+                    "output_size": 64,
+                    "mean": [0.485, 0.456, 0.406],
+                    "variance": [0.229, 0.224, 0.225],
+                    "gauss_init_size": 32,
+                    "gauss_sigma": 6,
+                    "enlarge_region": [0.5, 0.5],
+                    "enlarge_affinity": [0.5, 0.5],
+                }
+            )
+            word_dataset = Phase3IcdarWordCropDataset(
+                data=data,
+                word_crops=ConfigNode(
+                    {
+                        "cache_dir": str(root / "word-crop-cache"),
+                        "target_height": 32,
+                        "max_width": 128,
+                        "min_confidence": 1.0,
+                        "manifest_refresh_interval": 1,
+                    }
+                ),
+            )
+
+            self.assertEqual(len(word_dataset), 2)
+            sample = word_dataset[0]
+            self.assertEqual(sample["image"].shape, (3, 32, 128))
+            self.assertEqual(sample["char_heatmap"].shape, (16, 64))
+            self.assertEqual(sample["affinity_heatmap"].shape, (16, 64))
+            self.assertEqual(sample["metadata"]["word"], "HI")
+            self.assertEqual(sample["metadata"]["word_index"], 0)
+            self.assertEqual(sample["metadata"]["char_boxes"].shape, (2, 4, 2))
+            self.assertEqual(sample["metadata"]["word_bbox"].shape, (4, 2))
+            self.assertEqual(sample["metadata"]["pseudo_cache_version"], 0)
+            self.assertAlmostEqual(
+                float(sample["metadata"]["word_crop_confidence"]),
+                1.0,
+            )
+            self.assertGreater(float(sample["char_heatmap"].max()), 0.0)
+            self.assertEqual(float(sample["confidence_mask"].max()), 1.0)
+            nearest_sample = word_dataset[1]
+            self.assertEqual(nearest_sample["metadata"]["word"], "HI")
+
+    def test_runner_can_train_word_crop_only_step(self) -> None:
+        raw = load_config("phase3/synth_smoke")
+        raw["train"]["max_steps"] = 1
+        raw["train"]["batch_size"] = 1
+        raw["train"]["use_ema"] = False
+        raw["train"]["word_crops"] = {
+            "enabled": True,
+            "batch_size": 2,
+            "step_probability": 1.0,
+            "num_workers": 0,
+        }
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            raw["train"]["run_metadata_path"] = str(tmp / "run_metadata.json")
+            raw["train"]["config_snapshot_path"] = str(tmp / "config_snapshot.json")
+            raw["train"]["log_path"] = str(tmp / "train.log")
+            config = ConfigNode(raw)
+            word_loader = DataLoader(
+                _Phase3FakeDenseDataset(dataset_name="word_crop"),
+                batch_size=2,
+                shuffle=False,
+                collate_fn=_collate_fake_dense_batch,
+            )
+
+            runner = Phase3CraftRunner()
+            with patch.object(
+                Phase3CraftRunner,
+                "_build_adapter",
+                return_value=_Phase3FakeAdapter(),
+            ), patch.object(
+                Phase3CraftRunner,
+                "_make_word_crop_loader",
+                return_value=word_loader,
+            ):
+                result = runner.fit(build_model(config), config)
+
+            self.assertEqual(result["step"], 1)
+            log_text = (tmp / "train.log").read_text(encoding="utf-8")
+            self.assertIn("step_mode=word_crop", log_text)
+            self.assertIn("word_crop_maploss=", log_text)
+            self.assertIn("word_source_mix=word_crop:2", log_text)
 
     def test_common_loader_builds_phase3_model(self) -> None:
         model = build_model_from_family("craft_phase3_convnext", _tiny_phase3_config())
@@ -74,6 +472,32 @@ class CraftModernPhase3Tests(unittest.TestCase):
         self.assertIn(max_backbone_lr, lrs)
         self.assertLess(min(lrs), max_backbone_lr)
         self.assertGreaterEqual(len(lrs), 4)
+
+    def test_backbone_freeze_switches_trainability_and_mode(self) -> None:
+        model = build_model(_tiny_phase3_config())
+        self.assertTrue(model.encoder.training)
+        model.set_backbone_trainable(False)
+        self.assertTrue(all(not p.requires_grad for p in model.encoder.parameters()))
+        self.assertFalse(model.encoder.training)
+        model.set_backbone_trainable(True)
+        self.assertTrue(all(p.requires_grad for p in model.encoder.parameters()))
+        self.assertTrue(model.encoder.training)
+
+    def test_runner_backbone_freeze_policy_tracks_step(self) -> None:
+        runner = Phase3CraftRunner()
+        raw = load_config("phase3/synth_smoke")
+        raw["train"]["freeze_backbone"] = True
+        raw["train"]["freeze_backbone_steps"] = 2
+        config = ConfigNode(raw)
+        self.assertFalse(
+            runner._desired_backbone_trainable(TrainLoopState(step=0), config)
+        )
+        self.assertFalse(
+            runner._desired_backbone_trainable(TrainLoopState(step=1), config)
+        )
+        self.assertTrue(
+            runner._desired_backbone_trainable(TrainLoopState(step=2), config)
+        )
 
     def test_compute_loss_uses_dense_targets(self) -> None:
         model = build_model(_tiny_phase3_config())

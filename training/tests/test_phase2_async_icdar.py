@@ -121,6 +121,8 @@ class CraftModernAsyncIcdarTests(unittest.TestCase):
             metrics = dataset.cache_metrics()
             self.assertEqual(metrics["misses"], 1)
             self.assertEqual(metrics["hits"], 1)
+            self.assertAlmostEqual(metrics["confidence_mean"], 0.75)
+            self.assertEqual(metrics["fallback_fraction"], 0.0)
             dataset.close()
 
     def test_synchronize_teacher_prefills_cache_when_waiting(self) -> None:

@@ -17,7 +17,7 @@ from torch.utils.data import DataLoader
 from training.common import (
     ExponentialMovingAverage,
     PolygonIoUEvaluator,
-    build_warmup_cosine_scheduler,
+    build_training_scheduler,
     environment_run_metadata,
     evaluate_samples,
     git_run_metadata,
@@ -448,7 +448,110 @@ class Phase2CraftRunner(TrainerRunner):
             f" cache_mean_age={float(metrics.get('mean_version_age', 0.0)):.2f}"
             f" cache_refreshed={int(metrics.get('refreshed_entries', 0))}"
             f" cache_rate={float(metrics.get('refreshed_entries_per_minute', 0.0)):.2f}/min"
+            f" cache_conf_mean={float(metrics.get('confidence_mean', 0.0)):.3f}"
+            f" cache_fallback_frac={float(metrics.get('fallback_fraction', 0.0)):.3f}"
         )
+
+    def _control_interval(self, config: Any) -> int:
+        return int(config.train.get("control_interval", 0) or 0)
+
+    def _save_interval(self, config: Any) -> int:
+        control_interval = self._control_interval(config)
+        if control_interval > 0:
+            return control_interval
+        return int(config.train.get("save_every_n_steps", 0))
+
+    def _full_eval_interval(self, config: Any) -> int:
+        control_interval = self._control_interval(config)
+        if control_interval > 0:
+            return control_interval
+        return int(getattr(config.eval.full, "interval", 0))
+
+    def _teacher_update_policy(self, config: Any) -> str:
+        return str(config.train.get("teacher_update_policy", "interval"))
+
+    def _batch_metrics(self, batch: ModelBatch) -> dict[str, Any]:
+        if not batch.targets:
+            return {}
+        target = batch.targets[0]
+        char = target.labels.get("char_heatmap")
+        if char is None:
+            return {}
+        flat = char.detach().float().view(char.shape[0], -1)
+        empty_fraction = float((flat.max(dim=1).values <= 0).float().mean())
+        char_max_mean = float(flat.max(dim=1).values.mean())
+        source_counts = target.metadata.get("source_dataset_counts", {})
+        if not source_counts:
+            source_counts = Counter(
+                str(item.get("dataset_name", "unknown")) for item in batch.metadata
+            )
+        return {
+            "empty_target_fraction": empty_fraction,
+            "target_char_max_mean": char_max_mean,
+            "source_dataset_counts": dict(source_counts),
+        }
+
+    def _format_batch_metrics(self, metrics: dict[str, Any] | None) -> str:
+        if not metrics:
+            return ""
+        source_counts = metrics.get("source_dataset_counts") or {}
+        source_mix = ",".join(
+            f"{key}:{int(value)}" for key, value in sorted(source_counts.items())
+        )
+        return (
+            f" batch_empty={float(metrics.get('empty_target_fraction', 0.0)):.3f}"
+            f" target_char_max_mean={float(metrics.get('target_char_max_mean', 0.0)):.3f}"
+            f" source_mix={source_mix or 'unknown'}"
+        )
+
+    def _collapse_guard_stop_reason(
+        self,
+        metrics: dict[str, float],
+        config: Any,
+        previous_best: float | None,
+    ) -> str | None:
+        if not bool(config.train.get("collapse_guard_enabled", False)):
+            return None
+        hmean = float(metrics.get("hmean", 0.0))
+        recall = float(metrics.get("recall", 0.0))
+        zero_threshold = float(config.train.get("collapse_guard_zero_hmean", 0.0))
+        if hmean <= zero_threshold:
+            return f"collapse guard: hmean {hmean:.4f} <= {zero_threshold:.4f}"
+        min_recall = config.train.get("collapse_guard_min_recall")
+        if min_recall is not None and recall < float(min_recall):
+            return (
+                "collapse guard: recall "
+                f"{recall:.4f} < {float(min_recall):.4f}"
+            )
+        max_drop = config.train.get("collapse_guard_max_hmean_drop")
+        if previous_best is not None and max_drop is not None:
+            floor = float(previous_best) - float(max_drop)
+            if hmean < floor:
+                return (
+                    "collapse guard: hmean "
+                    f"{hmean:.4f} < best_floor {floor:.4f}"
+                )
+        return None
+
+    def _should_accept_teacher_update(
+        self,
+        metrics: dict[str, float],
+        config: Any,
+        previous_best: float | None,
+        *,
+        is_best: bool,
+    ) -> bool:
+        hmean = float(metrics.get("hmean", 0.0))
+        recall = float(metrics.get("recall", 0.0))
+        if hmean <= 0.0:
+            return False
+        min_recall = config.train.get("teacher_accept_min_recall")
+        if min_recall is not None and recall < float(min_recall):
+            return False
+        if is_best or previous_best is None:
+            return True
+        max_drop = float(config.train.get("teacher_accept_max_hmean_drop", 0.0))
+        return hmean >= float(previous_best) - max_drop
 
     def _merge_batches(self, *batches: ModelBatch) -> ModelBatch:
         valid_batches = [batch for batch in batches if batch is not None]
@@ -869,12 +972,7 @@ class Phase2CraftRunner(TrainerRunner):
                 lr=float(config.train.lr),
                 weight_decay=float(config.train.weight_decay),
             )
-            scheduler = build_warmup_cosine_scheduler(
-                optimizer,
-                total_steps=int(config.train.max_steps),
-                warmup_steps=int(config.train.warmup_steps),
-                min_lr_ratio=float(config.train.min_lr_ratio),
-            )
+            scheduler = build_training_scheduler(optimizer, config)
             amp_enabled = bool(config.train.amp) and device.type == "cuda"
             scaler_kwargs: dict[str, Any] = {"enabled": amp_enabled}
             if config.train.get("amp_init_scale") is not None:
@@ -913,6 +1011,21 @@ class Phase2CraftRunner(TrainerRunner):
                     ValidationRecord(**record)
                     for record in checkpoint.get("history", [])
                 ]
+                if (
+                    state.stopped_early
+                    and not bool(config.train.get("early_stopping", False))
+                    and (
+                        state.stop_reason is None
+                        or str(state.stop_reason).startswith("no improvement in ")
+                    )
+                ):
+                    state.stopped_early = False
+                    state.stop_reason = None
+                    state.no_improve_evals = 0
+                    self._log_event(
+                        config,
+                        "cleared checkpoint early-stop state because early_stopping=false",
+                    )
                 self._log_event(
                     config,
                     f"resumed checkpoint path={resume_checkpoint} step={state.step}",
@@ -951,10 +1064,11 @@ class Phase2CraftRunner(TrainerRunner):
 
             accumulation_steps = max(int(config.train.gradient_accumulation_steps), 1)
             log_every_n_steps = max(int(config.train.get("log_every_n_steps", 25)), 1)
-            save_every_n_steps = int(config.train.get("save_every_n_steps", 0))
+            save_every_n_steps = self._save_interval(config)
             teacher_refresh_interval = int(
                 config.train.get("teacher_refresh_interval", 0)
             )
+            teacher_update_policy = self._teacher_update_policy(config)
             best_checkpoint_path = config.train.get("best_checkpoint_path")
             last_checkpoint_path = config.train.get(
                 "last_checkpoint_path", config.train.get("save_checkpoint_path")
@@ -996,7 +1110,7 @@ class Phase2CraftRunner(TrainerRunner):
                 getattr(config.eval.full, "enabled", False)
             )
             fast_interval = int(getattr(config.eval.fast, "interval", 0))
-            full_interval = int(getattr(config.eval.full, "interval", 0))
+            full_interval = self._full_eval_interval(config)
 
             iterator = self._infinite_batches(loader)
             model.train()
@@ -1011,6 +1125,7 @@ class Phase2CraftRunner(TrainerRunner):
                 optimizer.zero_grad(set_to_none=True)
                 running_loss = 0.0
                 running_supervised_loss = 0.0
+                last_batch_metrics: dict[str, Any] | None = None
 
                 for _ in range(accumulation_steps):
                     real_batch = move_batch_to_device(next(iterator), device)
@@ -1019,6 +1134,7 @@ class Phase2CraftRunner(TrainerRunner):
                         synth_batch = move_batch_to_device(next(synth_iterator), device)
                     batch = self._merge_batches(synth_batch, real_batch)
                     self._sanity_check_batch(batch, config)
+                    last_batch_metrics = self._batch_metrics(batch)
                     with torch.autocast(device_type=device.type, enabled=amp_enabled):
                         student_outputs = model.forward_train(batch)
                         supervised_loss = model.compute_loss(
@@ -1066,6 +1182,7 @@ class Phase2CraftRunner(TrainerRunner):
                 teacher_refreshed = False
                 if (
                     teacher is not None
+                    and teacher_update_policy == "interval"
                     and teacher_refresh_interval > 0
                     and state.step % teacher_refresh_interval == 0
                 ):
@@ -1111,6 +1228,7 @@ class Phase2CraftRunner(TrainerRunner):
                         f"lr_min={min_lr:.6g} "
                         f"grad_norm={grad_norm_text} "
                         f"eta={self._format_duration(eta_seconds)}"
+                        f"{self._format_batch_metrics(last_batch_metrics)}"
                         f"{self._format_cache_metrics(self._cache_metrics(loader.dataset))}",
                     )
 
@@ -1149,10 +1267,24 @@ class Phase2CraftRunner(TrainerRunner):
                     and full_interval > 0
                     and state.step % full_interval == 0
                 ):
+                    previous_best = state.best_metric
                     metrics = self._run_validation(
                         "full", model, ema, config, device, state, optimizer
                     )
-                    is_best = self._update_best_and_early_stop(state, metrics, config)
+                    stop_reason = self._collapse_guard_stop_reason(
+                        metrics,
+                        config,
+                        previous_best,
+                    )
+                    if stop_reason is not None:
+                        state.stopped_early = True
+                        state.stop_reason = stop_reason
+                        self._log_event(config, stop_reason)
+                    is_best = False
+                    if not state.stopped_early:
+                        is_best = self._update_best_and_early_stop(
+                            state, metrics, config
+                        )
                     if is_best:
                         self._save_checkpoint_bundle(
                             model,
@@ -1167,6 +1299,38 @@ class Phase2CraftRunner(TrainerRunner):
                             state=state,
                             extra={"last_full_eval": metrics},
                             label="best",
+                        )
+                    if teacher is not None and teacher_update_policy == "on_full_eval_accept":
+                        accepted = (
+                            not state.stopped_early
+                            and self._should_accept_teacher_update(
+                                metrics,
+                                config,
+                                previous_best,
+                                is_best=is_best,
+                            )
+                        )
+                        if accepted:
+                            self._refresh_teacher(
+                                teacher,
+                                model,
+                                ema,
+                                dataset=loader.dataset,
+                                device=device,
+                                config=config,
+                            )
+                            action = "accepted"
+                        else:
+                            action = "rejected"
+                        delta = 0.0
+                        if previous_best is not None:
+                            delta = float(metrics["hmean"]) - float(previous_best)
+                        self._log_event(
+                            config,
+                            "teacher_update "
+                            f"policy={teacher_update_policy} action={action} "
+                            f"step={state.step} hmean={float(metrics['hmean']):.4f} "
+                            f"best_before={previous_best} delta={delta:.4f}",
                         )
                     if state.stopped_early:
                         break

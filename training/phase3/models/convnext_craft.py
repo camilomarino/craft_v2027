@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -511,27 +512,19 @@ class ConvNextCraftModel(DetectorModel):
         )
         pred_char = outputs.char_heatmap[:, 0, :, :]
         pred_affinity = outputs.affinity_heatmap[:, 0, :, :]
-        if n_min_neg is None:
-            loss = criterion(
-                target_char,
-                target_affinity,
-                pred_char,
-                pred_affinity,
-                confidence_mask,
-                neg_rto,
-            )
-        else:
-            try:
-                loss = criterion(
-                    target_char,
-                    target_affinity,
-                    pred_char,
-                    pred_affinity,
-                    confidence_mask,
-                    neg_rto,
-                    n_min_neg,
-                )
-            except TypeError:
+        device_type = pred_char.device.type
+        loss_context = (
+            torch.autocast(device_type=device_type, enabled=False)
+            if device_type in {"cuda", "cpu"}
+            else nullcontext()
+        )
+        with loss_context:
+            target_char = target_char.float()
+            target_affinity = target_affinity.float()
+            confidence_mask = confidence_mask.float()
+            pred_char = pred_char.float()
+            pred_affinity = pred_affinity.float()
+            if n_min_neg is None:
                 loss = criterion(
                     target_char,
                     target_affinity,
@@ -540,6 +533,26 @@ class ConvNextCraftModel(DetectorModel):
                     confidence_mask,
                     neg_rto,
                 )
+            else:
+                try:
+                    loss = criterion(
+                        target_char,
+                        target_affinity,
+                        pred_char,
+                        pred_affinity,
+                        confidence_mask,
+                        neg_rto,
+                        n_min_neg,
+                    )
+                except TypeError:
+                    loss = criterion(
+                        target_char,
+                        target_affinity,
+                        pred_char,
+                        pred_affinity,
+                        confidence_mask,
+                        neg_rto,
+                    )
         outputs.losses["total"] = loss
         return loss
 
@@ -634,6 +647,7 @@ class ConvNextCraftModel(DetectorModel):
     def set_backbone_trainable(self, trainable: bool) -> None:
         for parameter in self.encoder.parameters():
             parameter.requires_grad = trainable
+        self.encoder.train(bool(trainable and self.training))
 
     def predict_character_boxes(
         self, outputs: ModelOutputs, batch: ModelBatch

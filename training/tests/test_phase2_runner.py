@@ -18,6 +18,7 @@ from training.common.interfaces import (
 from training.common.postprocessing import HeatmapWordPostprocessConfig
 from training.common.training import (
     ExponentialMovingAverage,
+    build_training_scheduler,
     build_warmup_cosine_scheduler,
 )
 from training.phase2.config.load_config import ConfigNode
@@ -374,6 +375,46 @@ class CraftModernRunnerTests(unittest.TestCase):
         self.assertEqual(groups[2]["lr"], 1e-3)
         self.assertEqual(groups[3]["weight_decay"], 0.0)
 
+    def test_training_scheduler_supports_legacy_step_decay(self) -> None:
+        runner = Phase2CraftRunner()
+        model = _RunnerDummyModel()
+        raw = _base_config_dict()
+        raw["train"]["scheduler"] = "legacy_step_decay"
+        raw["train"]["lr_decay_steps"] = [2, 4]
+        raw["train"]["lr_decay_gamma"] = 0.2
+        config = ConfigNode(raw)
+        optimizer = torch.optim.AdamW(
+            runner._parameter_groups(model, config),
+            lr=float(config.train.lr),
+            weight_decay=float(config.train.weight_decay),
+        )
+        scheduler = build_training_scheduler(optimizer, config)
+
+        lrs = []
+        for _ in range(5):
+            optimizer.zero_grad(set_to_none=True)
+            for parameter in model.parameters():
+                if parameter.requires_grad:
+                    parameter.grad = torch.zeros_like(parameter)
+            optimizer.step()
+            scheduler.step()
+            lrs.append(max(group["lr"] for group in optimizer.param_groups))
+
+        self.assertAlmostEqual(lrs[0], 1e-3)
+        self.assertAlmostEqual(lrs[1], 2e-4)
+        self.assertAlmostEqual(lrs[3], 4e-5)
+
+    def test_control_interval_overrides_save_and_full_eval_intervals(self) -> None:
+        runner = Phase2CraftRunner()
+        raw = _base_config_dict()
+        raw["train"]["control_interval"] = 3
+        raw["train"]["save_every_n_steps"] = 9
+        raw["eval"]["full"]["interval"] = 11
+        config = ConfigNode(raw)
+
+        self.assertEqual(runner._save_interval(config), 3)
+        self.assertEqual(runner._full_eval_interval(config), 3)
+
     def test_icdar_mix_batch_sizes_are_explicit(self) -> None:
         runner = Phase2CraftRunner()
         raw = _base_config_dict()
@@ -589,6 +630,71 @@ class CraftModernRunnerTests(unittest.TestCase):
         self.assertEqual(adapter.dataset.device_updates, [0, 0, 0])
         self.assertEqual(teacher.eval_forward_calls, 0)
 
+    def test_guarded_teacher_update_rejects_degraded_full_eval(self) -> None:
+        runner = Phase2CraftRunner()
+        model = _RunnerDummyModel()
+        teacher = _RunnerDummyModel()
+        adapter = _TeacherAwareAdapter()
+        raw = _base_config_dict()
+        raw["data"]["dataset_name"] = "icdar2015"
+        raw["train"]["max_steps"] = 2
+        raw["train"]["teacher_update_policy"] = "on_full_eval_accept"
+        raw["train"]["teacher_accept_max_hmean_drop"] = 0.01
+        raw["train"]["teacher_checkpoint_path"] = "dummy-teacher.pth"
+        raw["eval"]["enabled"] = True
+        raw["eval"]["full"]["enabled"] = True
+        raw["eval"]["full"]["interval"] = 1
+        config = ConfigNode(raw)
+
+        with patch.object(
+            Phase2CraftRunner,
+            "_build_adapter",
+            return_value=adapter,
+        ), patch.object(
+            Phase2CraftRunner,
+            "_build_teacher",
+            return_value=teacher,
+        ), patch(
+            "training.phase2.runner.evaluate_samples",
+            side_effect=[
+                {"precision": 0.5, "recall": 0.5, "hmean": 0.5},
+                {"precision": 0.4, "recall": 0.4, "hmean": 0.4},
+            ],
+        ):
+            result = runner.fit(model, config)
+
+        self.assertEqual(result["step"], 2)
+        self.assertEqual(adapter.dataset.teacher_updates, 2)
+        self.assertEqual(adapter.dataset.device_updates, [0, 0])
+
+    def test_collapse_guard_stops_after_zero_full_eval(self) -> None:
+        runner = Phase2CraftRunner()
+        model = _RunnerDummyModel()
+        raw = _base_config_dict()
+        raw["train"]["max_steps"] = 3
+        raw["train"]["collapse_guard_enabled"] = True
+        raw["eval"]["enabled"] = True
+        raw["eval"]["full"]["enabled"] = True
+        raw["eval"]["full"]["interval"] = 1
+        config = ConfigNode(raw)
+
+        with patch.object(
+            Phase2CraftRunner,
+            "_build_adapter",
+            return_value=_FakeAdapter(),
+        ), patch(
+            "training.phase2.runner.evaluate_samples",
+            side_effect=[
+                {"precision": 0.5, "recall": 0.5, "hmean": 0.5},
+                {"precision": 0.0, "recall": 0.0, "hmean": 0.0},
+            ],
+        ):
+            result = runner.fit(model, config)
+
+        self.assertEqual(result["step"], 2)
+        self.assertTrue(result["stopped_early"])
+        self.assertIn("collapse guard", result["stop_reason"])
+
     def test_early_stopping_uses_full_validation(self) -> None:
         runner = Phase2CraftRunner()
         model = _RunnerDummyModel()
@@ -673,6 +779,41 @@ class CraftModernRunnerTests(unittest.TestCase):
                 (Path(tmpdir) / "run_metadata.json").read_text(encoding="utf-8")
             )
             self.assertEqual(run_metadata["run_mode"], "resume")
+
+    def test_resume_clears_stale_early_stopping_when_disabled(self) -> None:
+        runner = Phase2CraftRunner()
+        model = _RunnerDummyModel()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            checkpoint_path = Path(tmpdir) / "resume_early_stop.pth"
+            model.save_checkpoint(
+                checkpoint_path,
+                step=3,
+                extra={
+                    "stopped_early": True,
+                    "stop_reason": "no improvement in hmean for 3 full evals",
+                    "no_improve_evals": 3,
+                    "full_eval_count": 4,
+                    "best_metric": 0.7,
+                    "best_metric_name": "hmean",
+                    "history": [],
+                },
+            )
+            raw = _base_config_dict()
+            raw["train"]["resume_checkpoint"] = str(checkpoint_path)
+            raw["train"]["max_steps"] = 4
+            raw["train"]["early_stopping"] = False
+            raw["eval"]["enabled"] = False
+            config = ConfigNode(raw)
+            with patch.object(
+                Phase2CraftRunner,
+                "_build_adapter",
+                return_value=_FakeAdapter(),
+            ):
+                result = runner.fit(model, config)
+
+            self.assertEqual(result["step"], 4)
+            self.assertFalse(result["stopped_early"])
+            self.assertIsNone(result["stop_reason"])
 
     def test_init_checkpoint_loads_model_without_advancing_resume_state(self) -> None:
         runner = Phase2CraftRunner()

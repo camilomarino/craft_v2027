@@ -3,6 +3,7 @@ from __future__ import annotations
 import itertools
 import json
 import math
+import random
 import time
 import warnings
 from collections import Counter
@@ -17,7 +18,7 @@ from torch.utils.data import DataLoader
 from training.common import (
     ExponentialMovingAverage,
     PolygonIoUEvaluator,
-    build_warmup_cosine_scheduler,
+    build_training_scheduler,
     environment_run_metadata,
     evaluate_samples,
     git_run_metadata,
@@ -41,8 +42,20 @@ from training.phase3.datasets import DATASET_ADAPTERS
 from training.phase3.datasets.adapters import (
     build_dense_heatmap_batch,
     build_synthtext_train_dataset,
+    build_word_crop_train_dataset,
     resolve_mixed_synthtext_data,
 )
+
+
+def _cfg_get(config: Any, key: str, default: Any = None) -> Any:
+    if config is None:
+        return default
+    if isinstance(config, dict):
+        return config.get(key, default)
+    if hasattr(config, "get"):
+        value = config.get(key)
+        return default if value is None else value
+    return getattr(config, key, default)
 
 
 def _configure_dataloader_worker(_worker_id: int) -> None:
@@ -346,6 +359,51 @@ class Phase3CraftRunner(TrainerRunner):
     def _synth_loader_num_workers(self, config: Any) -> int:
         return int(config.train.get("synth_num_workers", config.train.num_workers))
 
+    def _word_crop_config(self, config: Any) -> Any | None:
+        word_crops = config.train.get("word_crops")
+        if not word_crops or not bool(_cfg_get(word_crops, "enabled", False)):
+            return None
+        return word_crops
+
+    def _word_crop_step_probability(self, config: Any) -> float:
+        word_crops = self._word_crop_config(config)
+        if word_crops is None:
+            return 0.0
+        probability = float(_cfg_get(word_crops, "step_probability", 0.20))
+        return max(0.0, min(probability, 1.0))
+
+    def _word_crop_loader_num_workers(self, config: Any) -> int:
+        word_crops = self._word_crop_config(config)
+        if word_crops is None:
+            return 0
+        default_workers = int(config.train.get("synth_num_workers", config.train.num_workers))
+        return int(_cfg_get(word_crops, "num_workers", default_workers))
+
+    def _word_crop_batch_size(
+        self,
+        config: Any,
+        *,
+        primary_batch_size: int,
+        synth_batch_size: int,
+    ) -> int:
+        word_crops = self._word_crop_config(config)
+        if word_crops is None:
+            return 0
+        explicit = _cfg_get(word_crops, "batch_size", None)
+        if explicit is not None:
+            return max(int(explicit), 0)
+        fraction = float(_cfg_get(word_crops, "batch_size_fraction", 0.20))
+        if fraction <= 0.0:
+            return 0
+        total_supervised = max(int(primary_batch_size) + int(synth_batch_size), 1)
+        batch_size = int(round(total_supervised * fraction))
+        min_batch_size = int(_cfg_get(word_crops, "min_batch_size", 1))
+        max_batch_size = _cfg_get(word_crops, "max_batch_size", None)
+        batch_size = max(batch_size, min_batch_size)
+        if max_batch_size is not None:
+            batch_size = min(batch_size, int(max_batch_size))
+        return max(batch_size, 0)
+
     def _primary_loader_batch_size(self, config: Any) -> int:
         if str(config.data.dataset_name) == "icdar2015":
             return int(config.train.get("real_batch_size", config.train.batch_size))
@@ -415,6 +473,210 @@ class Phase3CraftRunner(TrainerRunner):
             **loader_kwargs,
         )
 
+    def _make_word_crop_loader(
+        self,
+        config: Any,
+        *,
+        primary_batch_size: int,
+        synth_batch_size: int,
+    ) -> DataLoader | None:
+        word_crop_batch_size = self._word_crop_batch_size(
+            config,
+            primary_batch_size=primary_batch_size,
+            synth_batch_size=synth_batch_size,
+        )
+        if word_crop_batch_size <= 0:
+            return None
+        dataset = build_word_crop_train_dataset(config)
+        if dataset is None:
+            return None
+        num_workers = self._word_crop_loader_num_workers(config)
+        loader_kwargs = {
+            "batch_size": word_crop_batch_size,
+            "shuffle": True,
+            "num_workers": num_workers,
+            "pin_memory": bool(config.train.get("pin_memory", False)),
+            "drop_last": True,
+            "collate_fn": build_dense_heatmap_batch,
+        }
+        if loader_kwargs["num_workers"] > 0:
+            if "prefetch_factor" in config.train:
+                loader_kwargs["prefetch_factor"] = int(config.train.prefetch_factor)
+            if "persistent_workers" in config.train:
+                loader_kwargs["persistent_workers"] = bool(
+                    config.train.persistent_workers
+                )
+            loader_kwargs["worker_init_fn"] = _configure_dataloader_worker
+        return DataLoader(dataset, **loader_kwargs)
+
+    def _multiscale_config(self, config: Any) -> Any | None:
+        multiscale = config.train.get("multiscale")
+        if not multiscale or not bool(_cfg_get(multiscale, "enabled", False)):
+            return None
+        sizes = _cfg_get(multiscale, "sizes", [])
+        if not sizes:
+            raise ValueError("train.multiscale.enabled=true requires non-empty sizes.")
+        return multiscale
+
+    def _scaled_batch_size(
+        self,
+        *,
+        base_batch_size: int,
+        base_output_size: int,
+        output_size: int,
+        explicit: Any = None,
+        policy: str = "constant_pixels",
+    ) -> int:
+        if explicit is not None:
+            return max(int(explicit), 1)
+        base_batch_size = max(int(base_batch_size), 1)
+        base_output_size = max(int(base_output_size), 1)
+        output_size = max(int(output_size), 1)
+        if policy == "constant_pixels":
+            scaled = base_batch_size * (float(base_output_size) / float(output_size)) ** 2
+            return max(int(round(scaled)), 1)
+        if policy in {"constant_batch", "fixed"}:
+            return base_batch_size
+        raise ValueError(f"Unknown multiscale batch_size_policy: {policy}")
+
+    def _multiscale_specs(
+        self,
+        config: Any,
+        *,
+        primary_batch_size: int,
+        synth_batch_size: int,
+    ) -> list[dict[str, Any]]:
+        multiscale = self._multiscale_config(config)
+        if multiscale is None:
+            return [
+                {
+                    "output_size": int(config.data.output_size),
+                    "weight": 1.0,
+                    "batch_size": int(primary_batch_size),
+                    "synth_batch_size": int(synth_batch_size),
+                }
+            ]
+
+        base_output_size = int(
+            _cfg_get(multiscale, "base_output_size", int(config.data.output_size))
+        )
+        policy = str(_cfg_get(multiscale, "batch_size_policy", "constant_pixels"))
+        specs: list[dict[str, Any]] = []
+        for raw_entry in _cfg_get(multiscale, "sizes", []):
+            if isinstance(raw_entry, int):
+                entry = {"output_size": int(raw_entry)}
+            else:
+                entry = dict(raw_entry)
+            output_size = int(entry["output_size"])
+            spec = {
+                "output_size": output_size,
+                "weight": float(entry.get("weight", 1.0)),
+                "batch_size": self._scaled_batch_size(
+                    base_batch_size=primary_batch_size,
+                    base_output_size=base_output_size,
+                    output_size=output_size,
+                    explicit=entry.get("batch_size"),
+                    policy=policy,
+                ),
+                "synth_batch_size": self._scaled_batch_size(
+                    base_batch_size=max(int(synth_batch_size), 1),
+                    base_output_size=base_output_size,
+                    output_size=output_size,
+                    explicit=entry.get("synth_batch_size"),
+                    policy=policy,
+                )
+                if synth_batch_size > 0
+                else 0,
+            }
+            specs.append(spec)
+        if not specs:
+            raise ValueError("Resolved multiscale spec list is empty.")
+        if sum(max(float(spec["weight"]), 0.0) for spec in specs) <= 0.0:
+            raise ValueError("At least one multiscale size must have positive weight.")
+        return specs
+
+    def _config_for_scale(
+        self,
+        config: Any,
+        spec: dict[str, Any],
+        *,
+        dataset_name: str,
+    ) -> Any:
+        scaled = deepcopy(config)
+        output_size = int(spec["output_size"])
+        scaled["data"]["output_size"] = output_size
+        if "synthtext" in scaled["data"]:
+            scaled["data"]["synthtext"]["output_size"] = output_size
+        if dataset_name == "icdar2015":
+            scaled["train"]["real_batch_size"] = int(spec["batch_size"])
+        scaled["train"]["batch_size"] = int(spec["batch_size"])
+        if int(spec.get("synth_batch_size", 0)) > 0:
+            scaled["train"]["synth_batch_size"] = int(spec["synth_batch_size"])
+        return scaled
+
+    def _make_loader_groups(
+        self,
+        adapter: Any,
+        config: Any,
+        *,
+        dataset_name: str,
+    ) -> list[dict[str, Any]]:
+        primary_batch_size = self._primary_loader_batch_size(config)
+        mixed_synth_batch_size = self._mixed_synth_batch_size(config)
+        specs = self._multiscale_specs(
+            config,
+            primary_batch_size=primary_batch_size,
+            synth_batch_size=mixed_synth_batch_size,
+        )
+        groups = []
+        for spec in specs:
+            scale_config = self._config_for_scale(
+                config,
+                spec,
+                dataset_name=dataset_name,
+            )
+            loader = self._make_loader(adapter, scale_config)
+            synth_loader = None
+            if dataset_name == "icdar2015":
+                synth_loader = self._make_mixed_synth_loader(scale_config)
+            groups.append(
+                {
+                    "output_size": int(spec["output_size"]),
+                    "weight": float(spec["weight"]),
+                    "batch_size": int(spec["batch_size"]),
+                    "synth_batch_size": int(spec.get("synth_batch_size", 0)),
+                    "config": scale_config,
+                    "loader": loader,
+                    "iterator": self._infinite_batches(loader),
+                    "synth_loader": synth_loader,
+                    "synth_iterator": (
+                        self._infinite_batches(synth_loader)
+                        if synth_loader is not None
+                        else None
+                    ),
+                }
+            )
+        return groups
+
+    def _select_loader_group(self, groups: list[dict[str, Any]]) -> dict[str, Any]:
+        if len(groups) == 1:
+            return groups[0]
+        weights = [max(float(group["weight"]), 0.0) for group in groups]
+        return random.choices(groups, weights=weights, k=1)[0]
+
+    def _format_multiscale_specs(self, groups: list[dict[str, Any]]) -> str:
+        if len(groups) == 1:
+            return ""
+        parts = []
+        for group in groups:
+            parts.append(
+                f"{int(group['output_size'])}:"
+                f"bs{int(group['batch_size'])}"
+                f"/synth{int(group.get('synth_batch_size', 0))}"
+                f"/w{float(group['weight']):g}"
+            )
+        return " multiscale=" + ",".join(parts)
+
     def _close_dataset(self, dataset: Any | None) -> None:
         if dataset is None:
             return
@@ -448,7 +710,138 @@ class Phase3CraftRunner(TrainerRunner):
             f" cache_mean_age={float(metrics.get('mean_version_age', 0.0)):.2f}"
             f" cache_refreshed={int(metrics.get('refreshed_entries', 0))}"
             f" cache_rate={float(metrics.get('refreshed_entries_per_minute', 0.0)):.2f}/min"
+            f" cache_conf_mean={float(metrics.get('confidence_mean', 0.0)):.3f}"
+            f" cache_fallback_frac={float(metrics.get('fallback_fraction', 0.0)):.3f}"
         )
+
+    def _control_interval(self, config: Any) -> int:
+        return int(config.train.get("control_interval", 0) or 0)
+
+    def _save_interval(self, config: Any) -> int:
+        control_interval = self._control_interval(config)
+        if control_interval > 0:
+            return control_interval
+        return int(config.train.get("save_every_n_steps", 0))
+
+    def _full_eval_interval(self, config: Any) -> int:
+        control_interval = self._control_interval(config)
+        if control_interval > 0:
+            return control_interval
+        return int(getattr(config.eval.full, "interval", 0))
+
+    def _teacher_update_policy(self, config: Any) -> str:
+        return str(config.train.get("teacher_update_policy", "interval"))
+
+    def _batch_metrics(self, batch: ModelBatch) -> dict[str, Any]:
+        if not batch.targets:
+            return {}
+        target = batch.targets[0]
+        char = target.labels.get("char_heatmap")
+        if char is None:
+            return {}
+        flat = char.detach().float().view(char.shape[0], -1)
+        empty_fraction = float((flat.max(dim=1).values <= 0).float().mean())
+        char_max_mean = float(flat.max(dim=1).values.mean())
+        source_counts = target.metadata.get("source_dataset_counts", {})
+        if not source_counts:
+            source_counts = Counter(
+                str(item.get("dataset_name", "unknown")) for item in batch.metadata
+            )
+        output_size_counts = target.metadata.get("output_size_counts", {})
+        if not output_size_counts:
+            output_size_counts = Counter(
+                int(item.get("output_size", 0)) for item in batch.metadata
+            )
+        return {
+            "empty_target_fraction": empty_fraction,
+            "target_char_max_mean": char_max_mean,
+            "source_dataset_counts": dict(source_counts),
+            "output_size_counts": dict(output_size_counts),
+        }
+
+    def _format_batch_metrics(self, metrics: dict[str, Any] | None) -> str:
+        if not metrics:
+            return ""
+        source_counts = metrics.get("source_dataset_counts") or {}
+        source_mix = ",".join(
+            f"{key}:{int(value)}" for key, value in sorted(source_counts.items())
+        )
+        output_size_counts = metrics.get("output_size_counts") or {}
+        output_size_mix = ",".join(
+            f"{key}:{int(value)}" for key, value in sorted(output_size_counts.items())
+        )
+        return (
+            f" batch_empty={float(metrics.get('empty_target_fraction', 0.0)):.3f}"
+            f" target_char_max_mean={float(metrics.get('target_char_max_mean', 0.0)):.3f}"
+            f" source_mix={source_mix or 'unknown'}"
+            f" output_size_mix={output_size_mix or 'unknown'}"
+        )
+
+    def _format_word_crop_metrics(
+        self,
+        metrics: dict[str, Any] | None,
+        maploss: float | None,
+    ) -> str:
+        if not metrics:
+            return ""
+        source_counts = metrics.get("source_dataset_counts") or {}
+        source_mix = ",".join(
+            f"{key}:{int(value)}" for key, value in sorted(source_counts.items())
+        )
+        loss_text = "none" if maploss is None else f"{float(maploss):.6f}"
+        return (
+            f" word_crop_maploss={loss_text}"
+            f" word_source_mix={source_mix or 'unknown'}"
+        )
+
+    def _collapse_guard_stop_reason(
+        self,
+        metrics: dict[str, float],
+        config: Any,
+        previous_best: float | None,
+    ) -> str | None:
+        if not bool(config.train.get("collapse_guard_enabled", False)):
+            return None
+        hmean = float(metrics.get("hmean", 0.0))
+        recall = float(metrics.get("recall", 0.0))
+        zero_threshold = float(config.train.get("collapse_guard_zero_hmean", 0.0))
+        if hmean <= zero_threshold:
+            return f"collapse guard: hmean {hmean:.4f} <= {zero_threshold:.4f}"
+        min_recall = config.train.get("collapse_guard_min_recall")
+        if min_recall is not None and recall < float(min_recall):
+            return (
+                "collapse guard: recall "
+                f"{recall:.4f} < {float(min_recall):.4f}"
+            )
+        max_drop = config.train.get("collapse_guard_max_hmean_drop")
+        if previous_best is not None and max_drop is not None:
+            floor = float(previous_best) - float(max_drop)
+            if hmean < floor:
+                return (
+                    "collapse guard: hmean "
+                    f"{hmean:.4f} < best_floor {floor:.4f}"
+                )
+        return None
+
+    def _should_accept_teacher_update(
+        self,
+        metrics: dict[str, float],
+        config: Any,
+        previous_best: float | None,
+        *,
+        is_best: bool,
+    ) -> bool:
+        hmean = float(metrics.get("hmean", 0.0))
+        recall = float(metrics.get("recall", 0.0))
+        if hmean <= 0.0:
+            return False
+        min_recall = config.train.get("teacher_accept_min_recall")
+        if min_recall is not None and recall < float(min_recall):
+            return False
+        if is_best or previous_best is None:
+            return True
+        max_drop = float(config.train.get("teacher_accept_max_hmean_drop", 0.0))
+        return hmean >= float(previous_best) - max_drop
 
     def _merge_batches(self, *batches: ModelBatch) -> ModelBatch:
         valid_batches = [batch for batch in batches if batch is not None]
@@ -587,6 +980,38 @@ class Phase3CraftRunner(TrainerRunner):
                 }
             )
         return groups
+
+    def _desired_backbone_trainable(self, state: TrainLoopState, config: Any) -> bool:
+        freeze_backbone = bool(config.train.get("freeze_backbone", False))
+        freeze_steps = int(config.train.get("freeze_backbone_steps", 0))
+        return not (freeze_backbone and state.step < freeze_steps)
+
+    def _apply_backbone_freeze_policy(
+        self,
+        model: DetectorModel,
+        config: Any,
+        state: TrainLoopState,
+        current_trainable: bool | None,
+    ) -> bool | None:
+        if not hasattr(model, "set_backbone_trainable"):
+            return current_trainable
+        desired_trainable = self._desired_backbone_trainable(state, config)
+        if desired_trainable == current_trainable:
+            return current_trainable
+        model.set_backbone_trainable(desired_trainable)
+        freeze_steps = int(config.train.get("freeze_backbone_steps", 0))
+        if desired_trainable:
+            message = (
+                f"backbone_trainable=true step={state.step} "
+                f"freeze_steps={freeze_steps}"
+            )
+        else:
+            message = (
+                f"backbone_trainable=false step={state.step} "
+                f"freeze_steps={freeze_steps}"
+            )
+        self._log_event(config, message)
+        return desired_trainable
 
     def _sanity_check_batch(self, batch: Any, config: Any) -> None:
         if not batch.targets:
@@ -825,6 +1250,8 @@ class Phase3CraftRunner(TrainerRunner):
             f"batch_size={int(config.train.batch_size)} "
             f"real_batch_size={self._primary_loader_batch_size(config)} "
             f"synth_batch_size={self._mixed_synth_batch_size(config)} "
+            f"word_crop_batch_size={self._word_crop_batch_size(config, primary_batch_size=self._primary_loader_batch_size(config), synth_batch_size=self._mixed_synth_batch_size(config))} "
+            f"word_crop_step_probability={self._word_crop_step_probability(config):g} "
             f"accumulation={max(int(config.train.gradient_accumulation_steps), 1)}",
         )
         self._write_run_artifacts(
@@ -855,13 +1282,36 @@ class Phase3CraftRunner(TrainerRunner):
                         "or refresh_teacher_from_student=true because the legacy ICDAR "
                         "loader builds pseudo-character targets."
                     )
-            loader = self._make_loader(adapter, config)
-            synth_loader = None
-            synth_iterator = None
-            if dataset_name == "icdar2015":
-                synth_loader = self._make_mixed_synth_loader(config)
-                if synth_loader is not None:
-                    synth_iterator = self._infinite_batches(synth_loader)
+            loader_groups = self._make_loader_groups(
+                adapter,
+                config,
+                dataset_name=dataset_name,
+            )
+            loader = loader_groups[0]["loader"]
+            synth_loader = loader_groups[0]["synth_loader"]
+            word_loader = self._make_word_crop_loader(
+                config,
+                primary_batch_size=self._primary_loader_batch_size(config),
+                synth_batch_size=self._mixed_synth_batch_size(config),
+            )
+            word_iterator = (
+                self._infinite_batches(word_loader)
+                if word_loader is not None
+                else None
+            )
+            if len(loader_groups) > 1:
+                self._log_event(
+                    config,
+                    "configured multiscale batches"
+                    f"{self._format_multiscale_specs(loader_groups)}",
+                )
+            if word_loader is not None:
+                self._log_event(
+                    config,
+                    "configured word-crop steps "
+                    f"batch_size={self._word_crop_batch_size(config, primary_batch_size=self._primary_loader_batch_size(config), synth_batch_size=self._mixed_synth_batch_size(config))} "
+                    f"step_probability={self._word_crop_step_probability(config):g}",
+                )
 
             criterion = self._build_criterion(config)
             optimizer = torch.optim.AdamW(
@@ -869,12 +1319,7 @@ class Phase3CraftRunner(TrainerRunner):
                 lr=float(config.train.lr),
                 weight_decay=float(config.train.weight_decay),
             )
-            scheduler = build_warmup_cosine_scheduler(
-                optimizer,
-                total_steps=int(config.train.max_steps),
-                warmup_steps=int(config.train.warmup_steps),
-                min_lr_ratio=float(config.train.min_lr_ratio),
-            )
+            scheduler = build_training_scheduler(optimizer, config)
             amp_enabled = bool(config.train.amp) and device.type == "cuda"
             scaler_kwargs: dict[str, Any] = {"enabled": amp_enabled}
             if config.train.get("amp_init_scale") is not None:
@@ -913,6 +1358,21 @@ class Phase3CraftRunner(TrainerRunner):
                     ValidationRecord(**record)
                     for record in checkpoint.get("history", [])
                 ]
+                if (
+                    state.stopped_early
+                    and not bool(config.train.get("early_stopping", False))
+                    and (
+                        state.stop_reason is None
+                        or str(state.stop_reason).startswith("no improvement in ")
+                    )
+                ):
+                    state.stopped_early = False
+                    state.stop_reason = None
+                    state.no_improve_evals = 0
+                    self._log_event(
+                        config,
+                        "cleared checkpoint early-stop state because early_stopping=false",
+                    )
                 self._log_event(
                     config,
                     f"resumed checkpoint path={resume_checkpoint} step={state.step}",
@@ -951,14 +1411,16 @@ class Phase3CraftRunner(TrainerRunner):
 
             accumulation_steps = max(int(config.train.gradient_accumulation_steps), 1)
             log_every_n_steps = max(int(config.train.get("log_every_n_steps", 25)), 1)
-            save_every_n_steps = int(config.train.get("save_every_n_steps", 0))
+            save_every_n_steps = self._save_interval(config)
             teacher_refresh_interval = int(
                 config.train.get("teacher_refresh_interval", 0)
             )
+            teacher_update_policy = self._teacher_update_policy(config)
             best_checkpoint_path = config.train.get("best_checkpoint_path")
             last_checkpoint_path = config.train.get(
                 "last_checkpoint_path", config.train.get("save_checkpoint_path")
             )
+            word_crop_step_probability = self._word_crop_step_probability(config)
 
             if teacher is not None:
                 self._refresh_teacher(
@@ -996,44 +1458,94 @@ class Phase3CraftRunner(TrainerRunner):
                 getattr(config.eval.full, "enabled", False)
             )
             fast_interval = int(getattr(config.eval.fast, "interval", 0))
-            full_interval = int(getattr(config.eval.full, "interval", 0))
+            full_interval = self._full_eval_interval(config)
 
-            iterator = self._infinite_batches(loader)
             model.train()
+            backbone_trainable: bool | None = None
             started_at = time.monotonic()
             started_step = state.step
             while state.step < int(config.train.max_steps):
-                freeze_steps = int(config.train.get("freeze_backbone_steps", 0))
-                freeze_backbone = bool(config.train.get("freeze_backbone", False))
-                if freeze_backbone and hasattr(model, "set_backbone_trainable"):
-                    model.set_backbone_trainable(state.step >= freeze_steps)
+                backbone_trainable = self._apply_backbone_freeze_policy(
+                    model,
+                    config,
+                    state,
+                    backbone_trainable,
+                )
 
                 optimizer.zero_grad(set_to_none=True)
                 running_loss = 0.0
                 running_supervised_loss = 0.0
+                running_word_crop_maploss = 0.0
+                last_batch_metrics: dict[str, Any] | None = None
+                last_word_crop_metrics: dict[str, Any] | None = None
+                last_word_crop_maploss: float | None = None
+                step_mode = "full_image"
+                use_word_crop_step = (
+                    word_iterator is not None
+                    and random.random() < word_crop_step_probability
+                )
+                if use_word_crop_step:
+                    step_mode = "word_crop"
 
                 for _ in range(accumulation_steps):
-                    real_batch = move_batch_to_device(next(iterator), device)
-                    synth_batch = None
-                    if synth_iterator is not None:
-                        synth_batch = move_batch_to_device(next(synth_iterator), device)
-                    batch = self._merge_batches(synth_batch, real_batch)
-                    self._sanity_check_batch(batch, config)
-                    with torch.autocast(device_type=device.type, enabled=amp_enabled):
-                        student_outputs = model.forward_train(batch)
-                        supervised_loss = model.compute_loss(
-                            student_outputs,
-                            batch,
-                            criterion,
-                            neg_rto=float(config.train.neg_rto),
-                            n_min_neg=int(config.train.n_min_neg),
+                    active_loader = None
+                    batch = None
+                    if use_word_crop_step:
+                        word_batch = move_batch_to_device(next(word_iterator), device)
+                    else:
+                        loader_group = self._select_loader_group(loader_groups)
+                        active_loader = loader_group["loader"]
+                        real_batch = move_batch_to_device(
+                            next(loader_group["iterator"]),
+                            device,
                         )
-                        loss = supervised_loss / accumulation_steps
+                        synth_batch = None
+                        if loader_group["synth_iterator"] is not None:
+                            synth_batch = move_batch_to_device(
+                                next(loader_group["synth_iterator"]),
+                                device,
+                            )
+                        batch = self._merge_batches(synth_batch, real_batch)
+                        word_batch = None
+                        self._sanity_check_batch(batch, config)
+                        last_batch_metrics = self._batch_metrics(batch)
+                    with torch.autocast(device_type=device.type, enabled=amp_enabled):
+                        if word_batch is not None:
+                            self._sanity_check_batch(word_batch, config)
+                            word_outputs = model.forward_train(word_batch)
+                            word_crop_maploss = model.compute_loss(
+                                word_outputs,
+                                word_batch,
+                                criterion,
+                                neg_rto=float(config.train.neg_rto),
+                                n_min_neg=int(config.train.n_min_neg),
+                            )
+                            last_word_crop_metrics = self._batch_metrics(word_batch)
+                            last_word_crop_maploss = float(
+                                word_crop_maploss.detach().cpu()
+                            )
+                            total_supervised_loss = word_crop_maploss
+                        else:
+                            student_outputs = model.forward_train(batch)
+                            supervised_loss = model.compute_loss(
+                                student_outputs,
+                                batch,
+                                criterion,
+                                neg_rto=float(config.train.neg_rto),
+                                n_min_neg=int(config.train.n_min_neg),
+                            )
+                            word_crop_maploss = None
+                            total_supervised_loss = supervised_loss
+                        loss = total_supervised_loss / accumulation_steps
 
                     running_loss += float(loss.detach().cpu())
                     running_supervised_loss += (
-                        float(supervised_loss.detach().cpu()) / accumulation_steps
+                        float(total_supervised_loss.detach().cpu()) / accumulation_steps
                     )
+                    if word_crop_maploss is not None:
+                        running_word_crop_maploss += (
+                            float(word_crop_maploss.detach().cpu()) / accumulation_steps
+                        )
                     if amp_enabled:
                         scaler.scale(loss).backward()
                     else:
@@ -1049,23 +1561,49 @@ class Phase3CraftRunner(TrainerRunner):
                     )
 
                 optimizer_stepped = True
+                previous_scale = None
+                current_scale = None
                 if amp_enabled:
                     previous_scale = scaler.get_scale()
                     scaler.step(optimizer)
                     scaler.update()
-                    optimizer_stepped = scaler.get_scale() >= previous_scale
+                    current_scale = scaler.get_scale()
+                    optimizer_stepped = current_scale >= previous_scale
                 else:
                     optimizer.step()
 
-                if optimizer_stepped:
-                    scheduler.step()
-                if ema is not None and optimizer_stepped:
+                if not optimizer_stepped:
+                    grad_norm_float = (
+                        float(grad_norm) if grad_norm is not None else None
+                    )
+                    grad_norm_text = (
+                        "n/a"
+                        if grad_norm_float is None
+                        else (
+                            f"{grad_norm_float:.4f}"
+                            if math.isfinite(grad_norm_float)
+                            else str(grad_norm_float)
+                        )
+                    )
+                    self._log_event(
+                        config,
+                        "amp skipped optimizer update "
+                        f"attempted_step={state.step + 1} "
+                        f"loss={running_loss:.6f} "
+                        f"grad_norm={grad_norm_text} "
+                        f"scale={previous_scale:g}->{current_scale:g}",
+                    )
+                    continue
+
+                scheduler.step()
+                if ema is not None:
                     ema.update(model)
                 state.step += 1
 
                 teacher_refreshed = False
                 if (
                     teacher is not None
+                    and teacher_update_policy == "interval"
                     and teacher_refresh_interval > 0
                     and state.step % teacher_refresh_interval == 0
                 ):
@@ -1111,7 +1649,10 @@ class Phase3CraftRunner(TrainerRunner):
                         f"lr_min={min_lr:.6g} "
                         f"grad_norm={grad_norm_text} "
                         f"eta={self._format_duration(eta_seconds)}"
-                        f"{self._format_cache_metrics(self._cache_metrics(loader.dataset))}",
+                        f" step_mode={step_mode}"
+                        f"{self._format_batch_metrics(last_batch_metrics)}"
+                        f"{self._format_word_crop_metrics(last_word_crop_metrics, last_word_crop_maploss)}"
+                        f"{self._format_cache_metrics(self._cache_metrics(active_loader.dataset if active_loader is not None else None))}",
                     )
 
                 if save_every_n_steps > 0 and state.step % save_every_n_steps == 0:
@@ -1128,6 +1669,7 @@ class Phase3CraftRunner(TrainerRunner):
                         state=state,
                         extra={
                             "running_loss": running_loss,
+                            "running_word_crop_maploss": running_word_crop_maploss,
                             "grad_norm": (
                                 float(grad_norm) if grad_norm is not None else None
                             ),
@@ -1149,10 +1691,24 @@ class Phase3CraftRunner(TrainerRunner):
                     and full_interval > 0
                     and state.step % full_interval == 0
                 ):
+                    previous_best = state.best_metric
                     metrics = self._run_validation(
                         "full", model, ema, config, device, state, optimizer
                     )
-                    is_best = self._update_best_and_early_stop(state, metrics, config)
+                    stop_reason = self._collapse_guard_stop_reason(
+                        metrics,
+                        config,
+                        previous_best,
+                    )
+                    if stop_reason is not None:
+                        state.stopped_early = True
+                        state.stop_reason = stop_reason
+                        self._log_event(config, stop_reason)
+                    is_best = False
+                    if not state.stopped_early:
+                        is_best = self._update_best_and_early_stop(
+                            state, metrics, config
+                        )
                     if is_best:
                         self._save_checkpoint_bundle(
                             model,
@@ -1167,6 +1723,38 @@ class Phase3CraftRunner(TrainerRunner):
                             state=state,
                             extra={"last_full_eval": metrics},
                             label="best",
+                        )
+                    if teacher is not None and teacher_update_policy == "on_full_eval_accept":
+                        accepted = (
+                            not state.stopped_early
+                            and self._should_accept_teacher_update(
+                                metrics,
+                                config,
+                                previous_best,
+                                is_best=is_best,
+                            )
+                        )
+                        if accepted:
+                            self._refresh_teacher(
+                                teacher,
+                                model,
+                                ema,
+                                dataset=loader.dataset,
+                                device=device,
+                                config=config,
+                            )
+                            action = "accepted"
+                        else:
+                            action = "rejected"
+                        delta = 0.0
+                        if previous_best is not None:
+                            delta = float(metrics["hmean"]) - float(previous_best)
+                        self._log_event(
+                            config,
+                            "teacher_update "
+                            f"policy={teacher_update_policy} action={action} "
+                            f"step={state.step} hmean={float(metrics['hmean']):.4f} "
+                            f"best_before={previous_best} delta={delta:.4f}",
                         )
                     if state.stopped_early:
                         break
@@ -1240,10 +1828,26 @@ class Phase3CraftRunner(TrainerRunner):
             )
             raise
         finally:
-            self._close_dataset(getattr(locals().get("loader", None), "dataset", None))
-            self._close_dataset(
-                getattr(locals().get("synth_loader", None), "dataset", None)
-            )
+            closed_dataset_ids: set[int] = set()
+            for group in locals().get("loader_groups", []):
+                for key in ("loader", "synth_loader"):
+                    candidate_loader = group.get(key)
+                    dataset = getattr(candidate_loader, "dataset", None)
+                    if dataset is None or id(dataset) in closed_dataset_ids:
+                        continue
+                    self._close_dataset(dataset)
+                    closed_dataset_ids.add(id(dataset))
+            word_dataset = getattr(locals().get("word_loader", None), "dataset", None)
+            if word_dataset is not None and id(word_dataset) not in closed_dataset_ids:
+                self._close_dataset(word_dataset)
+                closed_dataset_ids.add(id(word_dataset))
+            if not closed_dataset_ids:
+                self._close_dataset(
+                    getattr(locals().get("loader", None), "dataset", None)
+                )
+                self._close_dataset(
+                    getattr(locals().get("synth_loader", None), "dataset", None)
+                )
 
     def resume(
         self, model: DetectorModel, checkpoint_path: str, config: Any

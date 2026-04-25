@@ -3,6 +3,7 @@ from __future__ import annotations
 import atexit
 import os
 import pickle
+import re
 import sys
 import threading
 import time
@@ -86,6 +87,24 @@ class AsyncPseudoLabelIcdarDataset(CustomDataset):
         default_cache_dir = Path(vis_test_dir).parent / "pseudo_cache"
         cache_dir = _cfg_get(pseudo_cache, "cache_dir", default_cache_dir)
         self._cache_dir = Path(str(cache_dir))
+        self._word_crop_cache_enabled = bool(
+            _cfg_get(pseudo_cache, "word_crop_cache_enabled", False)
+        )
+        word_crop_cache_dir = _cfg_get(
+            pseudo_cache,
+            "word_crop_cache_dir",
+            self._cache_dir.parent / "word_crop_cache",
+        )
+        self._word_crop_cache_dir = Path(str(word_crop_cache_dir))
+        self._word_crop_target_height = int(
+            _cfg_get(pseudo_cache, "word_crop_target_height", 128)
+        )
+        self._word_crop_max_width = int(
+            _cfg_get(pseudo_cache, "word_crop_max_width", 512)
+        )
+        self._word_crop_min_confidence = float(
+            _cfg_get(pseudo_cache, "word_crop_min_confidence", 1.0)
+        )
         self._cache_lock = threading.Lock()
         self._request_cv = threading.Condition()
         self._stop_requested = False
@@ -100,6 +119,9 @@ class AsyncPseudoLabelIcdarDataset(CustomDataset):
         self._refresh_entries_written = 0
         self._refresh_started_at = time.monotonic()
         self._cache_known_versions: dict[int, int] = {}
+        self._confidence_value_sum = 0.0
+        self._confidence_value_count = 0
+        self._fallback_confidence_count = 0
         self._completed_refresh_passes = 0
         self._dataset_kwargs = {
             "output_size": output_size,
@@ -121,6 +143,9 @@ class AsyncPseudoLabelIcdarDataset(CustomDataset):
         }
         if self._cache_enabled:
             self._cache_dir.mkdir(parents=True, exist_ok=True)
+            if self._word_crop_cache_enabled:
+                self._word_crop_cache_base_dir().mkdir(parents=True, exist_ok=True)
+                self._word_crop_manifest_dir().mkdir(parents=True, exist_ok=True)
             if self._async_updates:
                 self._ensure_refresh_thread()
             atexit.register(self.close)
@@ -188,6 +213,17 @@ class AsyncPseudoLabelIcdarDataset(CustomDataset):
                     self._refresh_entries_written / elapsed_minutes
                 ),
                 "completed_refresh_passes": self._completed_refresh_passes,
+                "confidence_mean": (
+                    self._confidence_value_sum / float(self._confidence_value_count)
+                    if self._confidence_value_count
+                    else 0.0
+                ),
+                "fallback_fraction": (
+                    self._fallback_confidence_count
+                    / float(self._confidence_value_count)
+                    if self._confidence_value_count
+                    else 0.0
+                ),
             }
 
     def synchronize_teacher(
@@ -242,6 +278,7 @@ class AsyncPseudoLabelIcdarDataset(CustomDataset):
                 self._cache_misses += 1
             (
                 _img_name,
+                payload_image,
                 cached_word_bboxes,
                 _words,
                 word_level_char_bbox,
@@ -252,20 +289,25 @@ class AsyncPseudoLabelIcdarDataset(CustomDataset):
             confidence_mask = self._build_confidence_mask(
                 image.shape[:2], cached_word_bboxes, words, confidence_values
             )
-            self._write_cache_entry(
+            entry = {
+                "img_name": _img_name,
+                "word_level_char_bbox": [
+                    np.asarray(box, dtype=np.float32) for box in word_level_char_bbox
+                ],
+                "do_care_words": list(do_care_words),
+                "confidence_values": [float(value) for value in confidence_values],
+                "horizontal_text_bools": [
+                    bool(value) for value in horizontal_text_bools
+                ],
+                "version": self._last_refresh_version,
+            }
+            self._write_cache_entry(index, entry)
+            self._write_word_crop_cache_entries(
                 index,
-                {
-                    "img_name": _img_name,
-                    "word_level_char_bbox": [
-                        np.asarray(box, dtype=np.float32) for box in word_level_char_bbox
-                    ],
-                    "do_care_words": list(do_care_words),
-                    "confidence_values": [float(value) for value in confidence_values],
-                    "horizontal_text_bools": [
-                        bool(value) for value in horizontal_text_bools
-                    ],
-                    "version": self._last_refresh_version,
-                },
+                payload_image,
+                cached_word_bboxes,
+                _words,
+                entry,
             )
             return (
                 image,
@@ -360,6 +402,7 @@ class AsyncPseudoLabelIcdarDataset(CustomDataset):
                     return
             (
                 img_name,
+                image,
                 word_bboxes,
                 words,
                 word_level_char_bbox,
@@ -367,22 +410,27 @@ class AsyncPseudoLabelIcdarDataset(CustomDataset):
                 confidence_values,
                 horizontal_text_bools,
             ) = self._build_cached_entry(refresh_dataset, index)
-            self._write_cache_entry(
+            entry = {
+                "img_name": img_name,
+                "word_level_char_bbox": [
+                    np.asarray(box, dtype=np.float32) for box in word_level_char_bbox
+                ],
+                "do_care_words": list(do_care_words),
+                "confidence_values": [float(value) for value in confidence_values],
+                "horizontal_text_bools": [
+                    bool(value) for value in horizontal_text_bools
+                ],
+                "version": request.version,
+                "word_count": len(words),
+                "bbox_count": len(word_bboxes),
+            }
+            self._write_cache_entry(index, entry)
+            self._write_word_crop_cache_entries(
                 index,
-                {
-                    "img_name": img_name,
-                    "word_level_char_bbox": [
-                        np.asarray(box, dtype=np.float32) for box in word_level_char_bbox
-                    ],
-                    "do_care_words": list(do_care_words),
-                    "confidence_values": [float(value) for value in confidence_values],
-                    "horizontal_text_bools": [
-                        bool(value) for value in horizontal_text_bools
-                    ],
-                    "version": request.version,
-                    "word_count": len(words),
-                    "bbox_count": len(word_bboxes),
-                },
+                image,
+                word_bboxes,
+                words,
+                entry,
             )
             with self._cache_lock:
                 self._cache_cursor = (position + 1) % len(indices)
@@ -449,11 +497,160 @@ class AsyncPseudoLabelIcdarDataset(CustomDataset):
             pickle.dump(entry, handle, protocol=pickle.HIGHEST_PROTOCOL)
         os.replace(tmp_path, path)
         self._record_cache_entry_version(index, entry)
+        self._record_confidence_values(entry)
+
+    def _word_crop_cache_base_dir(self) -> Path:
+        return (
+            self._word_crop_cache_dir
+            / "icdar2015_word"
+            / f"h{self._word_crop_target_height}_w{self._word_crop_max_width}"
+        )
+
+    def _word_crop_manifest_dir(self) -> Path:
+        return self._word_crop_cache_base_dir() / "manifest"
+
+    def _word_crop_manifest_path(self, index: int) -> Path:
+        return self._word_crop_manifest_dir() / f"{int(index):06d}.pkl"
+
+    def _word_crop_cache_path(
+        self,
+        image_index: int,
+        word_index: int,
+        version: int,
+    ) -> Path:
+        cache_key = f"img{int(image_index)}_word{int(word_index)}"
+        safe_key = re.sub(r"[^A-Za-z0-9_.-]+", "_", cache_key)
+        safe_version = re.sub(r"[^A-Za-z0-9_.-]+", "_", f"v{int(version)}")
+        return self._word_crop_cache_base_dir() / f"{safe_key}_{safe_version}.pkl"
+
+    def _write_word_crop_arrays(
+        self,
+        path: Path,
+        arrays: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray],
+        *,
+        metadata: dict[str, Any],
+    ) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = path.with_suffix(
+            f".tmp.{os.getpid()}.{threading.get_ident()}.pkl"
+        )
+        image, region_score, affinity_score, confidence_mask = arrays
+        payload = {
+            "image": image,
+            "region_score": region_score,
+            "affinity_score": affinity_score,
+            "confidence_mask": confidence_mask,
+            "metadata": dict(metadata),
+        }
+        with tmp_path.open("wb") as handle:
+            pickle.dump(payload, handle, protocol=pickle.HIGHEST_PROTOCOL)
+        os.replace(tmp_path, path)
+
+    def _write_word_crop_manifest(
+        self,
+        index: int,
+        entries: list[dict[str, Any]],
+    ) -> None:
+        path = self._word_crop_manifest_path(index)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = path.with_suffix(f".tmp.{os.getpid()}.{threading.get_ident()}")
+        with tmp_path.open("wb") as handle:
+            pickle.dump(entries, handle, protocol=pickle.HIGHEST_PROTOCOL)
+        os.replace(tmp_path, path)
+
+    def _write_word_crop_cache_entries(
+        self,
+        index: int,
+        image: np.ndarray,
+        word_bboxes: np.ndarray,
+        words: list[str],
+        entry: dict[str, Any],
+    ) -> None:
+        if not self._word_crop_cache_enabled:
+            return
+
+        from training.phase3.datasets.adapters import _build_word_crop_arrays
+
+        version = int(entry.get("version", 0))
+        char_boxes_by_word = entry.get("word_level_char_bbox", [])
+        do_care_words = list(entry.get("do_care_words", []))
+        confidence_values = [
+            float(value) for value in entry.get("confidence_values", [])
+        ]
+        manifest_entries: list[dict[str, Any]] = []
+        care_index = 0
+        for raw_index in range(len(word_bboxes)):
+            if words[raw_index] in self.do_not_care_label:
+                continue
+            if (
+                care_index >= len(confidence_values)
+                or care_index >= len(char_boxes_by_word)
+                or care_index >= len(do_care_words)
+            ):
+                break
+            confidence = float(confidence_values[care_index])
+            if confidence >= self._word_crop_min_confidence:
+                char_boxes = np.asarray(
+                    char_boxes_by_word[care_index],
+                    dtype=np.float32,
+                )
+                if len(char_boxes) > 0:
+                    cache_path = self._word_crop_cache_path(
+                        index,
+                        care_index,
+                        version,
+                    )
+                    word_bbox = np.asarray(word_bboxes[raw_index], dtype=np.float32)
+                    metadata = {
+                        "source_image_index": int(index),
+                        "raw_word_index": int(raw_index),
+                        "word_index": int(care_index),
+                        "word": str(do_care_words[care_index]),
+                        "word_crop_valid": True,
+                        "word_crop_confidence": confidence,
+                        "pseudo_cache_version": version,
+                        "cache_path": str(cache_path),
+                        "char_boxes": char_boxes.copy(),
+                        "word_bbox": word_bbox.copy(),
+                        "horizontal_text_bool": bool(
+                            entry.get("horizontal_text_bools", [True])[care_index]
+                            if care_index < len(entry.get("horizontal_text_bools", []))
+                            else True
+                        ),
+                    }
+                    if not cache_path.exists():
+                        arrays = _build_word_crop_arrays(
+                            image=image,
+                            word_bbox=word_bbox,
+                            char_boxes=char_boxes,
+                            word=str(do_care_words[care_index]),
+                            gaussian_builder=self.gaussian_builder,
+                            target_height=self._word_crop_target_height,
+                            max_width=self._word_crop_max_width,
+                            mean=self.mean,
+                        )
+                        self._write_word_crop_arrays(
+                            cache_path,
+                            arrays,
+                            metadata=metadata,
+                        )
+                    manifest_entries.append(metadata)
+            care_index += 1
+        self._write_word_crop_manifest(index, manifest_entries)
 
     def _record_cache_entry_version(self, index: int, entry: dict[str, Any]) -> None:
         version = int(entry.get("version", 0))
         with self._cache_lock:
             self._cache_known_versions[int(index)] = version
+
+    def _record_confidence_values(self, entry: dict[str, Any]) -> None:
+        values = [float(value) for value in entry.get("confidence_values", [])]
+        if not values:
+            return
+        with self._cache_lock:
+            self._confidence_value_sum += sum(values)
+            self._confidence_value_count += len(values)
+            self._fallback_confidence_count += sum(value <= 0.5 for value in values)
 
     def _load_raw_sample(self, index: int):
         img_name = self.img_names[index]
@@ -490,6 +687,7 @@ class AsyncPseudoLabelIcdarDataset(CustomDataset):
 
         return (
             img_name,
+            image,
             word_bboxes,
             words,
             word_level_char_bbox,

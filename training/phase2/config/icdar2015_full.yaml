@@ -30,6 +30,9 @@ train:
   amp_init_scale: 256.0
   lr: 0.0001
   weight_decay: 0.00001
+  scheduler: "legacy_step_decay"
+  lr_decay_steps: [7500, 15000]
+  lr_decay_gamma: 0.2
   backbone_lr_scale: 0.5
   head_lr_scale: 1.0
   no_decay_on_bias_and_norm: true
@@ -44,32 +47,40 @@ train:
   deterministic: false
   deterministic_warn_only: false
   cudnn_benchmark: true
-  criterion: "maploss_v3"
+  criterion: "maploss_v2"
   neg_rto: 0.3
   n_min_neg: 5000
   freeze_backbone: false
   freeze_backbone_steps: 0
   selection_metric: "hmean"
   early_stopping: false
-  patience: 5
+  patience: 2
   min_delta: 0.001
-  min_evals_before_stop: 2
+  min_evals_before_stop: 3
+  collapse_guard_enabled: true
+  collapse_guard_zero_hmean: 0.0
+  collapse_guard_max_hmean_drop: 0.05
+  collapse_guard_min_recall: 0.10
+  teacher_update_policy: "on_full_eval_accept"
+  teacher_accept_max_hmean_drop: 0.02
+  teacher_accept_min_recall: 0.10
   max_empty_target_fraction: 1.0
   init_checkpoint_path: "${TRAINING_ROOT}/exp/synth_full/best_checkpoint.pth"
   strict_init_checkpoint_load: true
   resume_checkpoint: null
-  save_checkpoint_path: "${TRAINING_ROOT}/exp/icdar2015_full/last_checkpoint.pth"
-  last_checkpoint_path: "${TRAINING_ROOT}/exp/icdar2015_full/last_checkpoint.pth"
-  best_checkpoint_path: "${TRAINING_ROOT}/exp/icdar2015_full/best_checkpoint.pth"
+  save_checkpoint_path: "${TRAINING_ROOT}/exp/icdar2015_full_guarded/last_checkpoint.pth"
+  last_checkpoint_path: "${TRAINING_ROOT}/exp/icdar2015_full_guarded/last_checkpoint.pth"
+  best_checkpoint_path: "${TRAINING_ROOT}/exp/icdar2015_full_guarded/best_checkpoint.pth"
+  control_interval: 250
   save_every_n_steps: 250
   keep_step_checkpoints: true
   log_every_n_steps: 25
-  teacher_refresh_interval: 150
+  teacher_refresh_interval: 250
   refresh_teacher_from_student: true
-  history_path: "${TRAINING_ROOT}/exp/icdar2015_full/history.json"
-  run_metadata_path: "${TRAINING_ROOT}/exp/icdar2015_full/run_metadata.json"
-  config_snapshot_path: "${TRAINING_ROOT}/exp/icdar2015_full/config_snapshot.json"
-  log_path: "${TRAINING_ROOT}/exp/icdar2015_full/train.log"
+  history_path: "${TRAINING_ROOT}/exp/icdar2015_full_guarded/history.json"
+  run_metadata_path: "${TRAINING_ROOT}/exp/icdar2015_full_guarded/run_metadata.json"
+  config_snapshot_path: "${TRAINING_ROOT}/exp/icdar2015_full_guarded/config_snapshot.json"
+  log_path: "${TRAINING_ROOT}/exp/icdar2015_full_guarded/train.log"
   teacher_checkpoint_path: null
 
 data:
@@ -91,7 +102,7 @@ data:
   do_not_care_label: ["###", ""]
   pseudo_cache:
     enabled: true
-    cache_dir: "${TRAINING_ROOT}/exp/icdar2015_full/pseudo_cache"
+    cache_dir: "${TRAINING_ROOT}/exp/icdar2015_full_guarded/pseudo_cache"
     refresh_device: "cuda:0"
     prefill_before_training: true
     async_updates: true
@@ -190,5 +201,5 @@ eval:
     max_samples: 100
   full:
     enabled: true
-    interval: 1000
+    interval: 250
     max_samples: 500

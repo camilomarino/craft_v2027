@@ -100,6 +100,9 @@ class AsyncPseudoLabelIcdarDataset(CustomDataset):
         self._refresh_entries_written = 0
         self._refresh_started_at = time.monotonic()
         self._cache_known_versions: dict[int, int] = {}
+        self._confidence_value_sum = 0.0
+        self._confidence_value_count = 0
+        self._fallback_confidence_count = 0
         self._completed_refresh_passes = 0
         self._dataset_kwargs = {
             "output_size": output_size,
@@ -188,6 +191,17 @@ class AsyncPseudoLabelIcdarDataset(CustomDataset):
                     self._refresh_entries_written / elapsed_minutes
                 ),
                 "completed_refresh_passes": self._completed_refresh_passes,
+                "confidence_mean": (
+                    self._confidence_value_sum / float(self._confidence_value_count)
+                    if self._confidence_value_count
+                    else 0.0
+                ),
+                "fallback_fraction": (
+                    self._fallback_confidence_count
+                    / float(self._confidence_value_count)
+                    if self._confidence_value_count
+                    else 0.0
+                ),
             }
 
     def synchronize_teacher(
@@ -449,11 +463,21 @@ class AsyncPseudoLabelIcdarDataset(CustomDataset):
             pickle.dump(entry, handle, protocol=pickle.HIGHEST_PROTOCOL)
         os.replace(tmp_path, path)
         self._record_cache_entry_version(index, entry)
+        self._record_confidence_values(entry)
 
     def _record_cache_entry_version(self, index: int, entry: dict[str, Any]) -> None:
         version = int(entry.get("version", 0))
         with self._cache_lock:
             self._cache_known_versions[int(index)] = version
+
+    def _record_confidence_values(self, entry: dict[str, Any]) -> None:
+        values = [float(value) for value in entry.get("confidence_values", [])]
+        if not values:
+            return
+        with self._cache_lock:
+            self._confidence_value_sum += sum(values)
+            self._confidence_value_count += len(values)
+            self._fallback_confidence_count += sum(value <= 0.5 for value in values)
 
     def _load_raw_sample(self, index: int):
         img_name = self.img_names[index]

@@ -53,8 +53,8 @@ These paths are part of the current baseline contract and are validated by the d
 
 Relevant code:
 
-- [training/craft/src/craftlab/paths.py](../craft/src/craftlab/paths.py)
-- [training/craft/src/craftlab/datasets.py](../craft/src/craftlab/datasets.py)
+- [training/craft/src/craftlab/paths.py](../../craft/src/craftlab/paths.py)
+- [training/craft/src/craftlab/datasets.py](../../craft/src/craftlab/datasets.py)
 
 Additional paper datasets use a canonical split layout under their dataset root:
 
@@ -97,9 +97,9 @@ This is the quickest way to inspect the data actually being used.
 
 Example image:
 
-![SynthText word boxes](assets/dataset_gt_examples/synthtext_word.png)
+![SynthText word boxes](../assets/dataset_gt_examples/synthtext_word.png)
 
-![SynthText character boxes](assets/dataset_gt_examples/synthtext_char.png)
+![SynthText character boxes](../assets/dataset_gt_examples/synthtext_char.png)
 
 Real sample:
 
@@ -125,7 +125,7 @@ Interpretation:
 
 Example image:
 
-![ICDAR2013 GT overlay](assets/dataset_gt_examples/icdar2013.png)
+![ICDAR2013 GT overlay](../assets/dataset_gt_examples/icdar2013.png)
 
 Real GT snippet:
 
@@ -152,7 +152,7 @@ Interpretation:
 
 Example image:
 
-![ICDAR2015 GT overlay](assets/dataset_gt_examples/icdar2015.png)
+![ICDAR2015 GT overlay](../assets/dataset_gt_examples/icdar2015.png)
 
 Real GT snippet:
 
@@ -184,7 +184,7 @@ Note:
 
 Example image:
 
-![ICDAR2017-MLT GT overlay](assets/dataset_gt_examples/icdar2017_mlt.png)
+![ICDAR2017-MLT GT overlay](../assets/dataset_gt_examples/icdar2017_mlt.png)
 
 Real GT snippet:
 
@@ -210,7 +210,7 @@ Interpretation:
 
 Example image:
 
-![MSRA-TD500 GT overlay](assets/dataset_gt_examples/msra_td500.png)
+![MSRA-TD500 GT overlay](../assets/dataset_gt_examples/msra_td500.png)
 
 Real GT snippet:
 
@@ -235,7 +235,7 @@ Interpretation:
 
 Example image:
 
-![Total-Text GT overlay](assets/dataset_gt_examples/totaltext.png)
+![Total-Text GT overlay](../assets/dataset_gt_examples/totaltext.png)
 
 Real GT snippet:
 
@@ -260,7 +260,7 @@ Interpretation:
 
 Example image:
 
-![CTW1500 GT overlay](assets/dataset_gt_examples/ctw1500.png)
+![CTW1500 GT overlay](../assets/dataset_gt_examples/ctw1500.png)
 
 Real GT snippet:
 
@@ -295,7 +295,7 @@ The loader assumes:
 
 Relevant code:
 
-- [training/craft/data/dataset.py](../craft/data/dataset.py)
+- [training/craft/data/dataset.py](../../craft/data/dataset.py)
 
 ### ICDAR2015-style data
 
@@ -335,8 +335,8 @@ Example:
 
 Relevant code:
 
-- [training/craft/data/dataset.py](../craft/data/dataset.py)
-- [training/craft/config/baseline/icdar2015_baseline.yaml](../craft/config/baseline/icdar2015_baseline.yaml)
+- [training/craft/data/dataset.py](../../craft/data/dataset.py)
+- [training/craft/config/baseline/icdar2015_baseline.yaml](../../craft/config/baseline/icdar2015_baseline.yaml)
 
 ### Eval split
 
@@ -349,8 +349,8 @@ data/raw/icdar2015/ch4_test_localization_transcription_gt/
 
 Relevant code:
 
-- [training/craft/utils/inference_boxes.py](../craft/utils/inference_boxes.py)
-- [training/craft/eval.py](../craft/eval.py)
+- [training/craft/utils/inference_boxes.py](../../craft/utils/inference_boxes.py)
+- [training/craft/eval.py](../../craft/eval.py)
 
 ## 4. The common contract for new datasets
 
@@ -368,7 +368,7 @@ The key entry point is `DatasetAdapter`:
 
 Reference:
 
-- [training/common/interfaces.py](../common/interfaces.py)
+- [training/common/interfaces.py](../../common/interfaces.py)
 
 ## 5. What a train dataset item should contain
 
@@ -408,7 +408,7 @@ The dataloader boundary in this repo is the shared `ModelBatch` dataclass.
 
 Reference:
 
-- [training/common/interfaces.py](../common/interfaces.py)
+- [training/common/interfaces.py](../../common/interfaces.py)
 
 ### `images`
 

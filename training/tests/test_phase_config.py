@@ -61,14 +61,22 @@ class CraftModernConfigTests(unittest.TestCase):
         self.assertFalse(config.train.deterministic_warn_only)
         self.assertTrue(config.train.cudnn_benchmark)
         self.assertEqual(config.train.amp_init_scale, 256.0)
+        self.assertEqual(config.train.scheduler, "legacy_step_decay")
+        self.assertEqual(config.train.lr_decay_steps, [7500, 15000])
+        self.assertEqual(config.train.lr_decay_gamma, 0.2)
+        self.assertEqual(config.train.criterion, "maploss_v2")
+        self.assertFalse(config.train.early_stopping)
+        self.assertTrue(config.train.collapse_guard_enabled)
+        self.assertEqual(config.train.teacher_update_policy, "on_full_eval_accept")
+        self.assertEqual(config.train.control_interval, 250)
         self.assertEqual(config.train.save_every_n_steps, 250)
         self.assertTrue(config.train.keep_step_checkpoints)
         self.assertEqual(config.train.log_every_n_steps, 25)
-        self.assertEqual(config.train.teacher_refresh_interval, 150)
+        self.assertEqual(config.train.teacher_refresh_interval, 250)
         self.assertTrue(config.train.refresh_teacher_from_student)
         self.assertFalse(config.eval.fast.enabled)
         self.assertTrue(config.eval.full.enabled)
-        self.assertEqual(config.eval.full.interval, 1000)
+        self.assertEqual(config.eval.full.interval, 250)
         self.assertTrue(config.data.use_synthtext)
         self.assertEqual(config.data.synth_ratio, 5)
         self.assertEqual(config.data.image_aug.jpeg.probability, 0.15)
@@ -76,7 +84,7 @@ class CraftModernConfigTests(unittest.TestCase):
         self.assertEqual(config.data.synthtext.image_aug.jpeg.probability, 0.20)
         self.assertTrue(config.data.pseudo_cache.enabled)
         self.assertIn(
-            "/training/phase2/exp/icdar2015_full/pseudo_cache",
+            "/training/phase2/exp/icdar2015_full_guarded/pseudo_cache",
             config.data.pseudo_cache.cache_dir,
         )
         self.assertIn("/data/raw/synthtext/SynthText", config.data.synthtext.root)
@@ -90,6 +98,7 @@ class CraftModernConfigTests(unittest.TestCase):
         self.assertEqual(config.data.sample, 2)
         self.assertTrue(config.train.shuffle)
         self.assertEqual(config.train.log_every_n_steps, 1)
+        self.assertEqual(config.train.control_interval, 1)
         self.assertEqual(config.train.teacher_refresh_interval, 1)
         self.assertTrue(config.train.refresh_teacher_from_student)
         self.assertEqual(config.train.real_batch_size, 1)
@@ -120,6 +129,23 @@ class CraftModernConfigTests(unittest.TestCase):
         self.assertEqual(config.train.layer_decay, 0.8)
         self.assertTrue(config.train.freeze_backbone)
         self.assertEqual(config.train.freeze_backbone_steps, 1000)
+        self.assertTrue(config.train.word_crops.enabled)
+        self.assertEqual(config.train.word_crops.batch_size, 32)
+        self.assertEqual(config.train.word_crops.step_probability, 0.20)
+        self.assertEqual(config.train.word_crops.num_workers, 8)
+        self.assertEqual(config.train.word_crops.target_height, 128)
+        self.assertEqual(config.train.word_crops.max_width, 512)
+        self.assertEqual(config.train.word_crops.min_confidence, 1.0)
+        self.assertTrue(config.train.multiscale.enabled)
+        self.assertEqual(config.data.resize.mode, "keep_ratio_pad")
+        self.assertEqual(
+            [entry["output_size"] for entry in config.train.multiscale.sizes],
+            [512, 768, 1024, 2048],
+        )
+        self.assertEqual(
+            [entry["batch_size"] for entry in config.train.multiscale.sizes],
+            [27, 12, 7, 2],
+        )
         self.assertEqual(config.train.criterion, "maploss_v4")
         self.assertEqual(config.train.loss.loss_type, "mse_smooth_l1")
         self.assertEqual(config.train.loss.char_weight, 1.0)
@@ -137,7 +163,24 @@ class CraftModernConfigTests(unittest.TestCase):
         self.assertEqual(config.train.layer_decay, 0.8)
         self.assertEqual(config.train.real_batch_size, 16)
         self.assertEqual(config.train.synth_batch_size, 4)
-        self.assertEqual(config.train.teacher_refresh_interval, 150)
+        self.assertEqual(config.train.scheduler, "legacy_step_decay")
+        self.assertEqual(config.train.lr_decay_steps, [7500, 15000])
+        self.assertTrue(config.train.freeze_backbone)
+        self.assertEqual(config.train.freeze_backbone_steps, 500)
+        self.assertTrue(config.train.word_crops.enabled)
+        self.assertEqual(config.train.word_crops.batch_size, 32)
+        self.assertEqual(config.train.word_crops.step_probability, 0.20)
+        self.assertEqual(config.train.word_crops.num_workers, 8)
+        self.assertEqual(config.train.word_crops.target_height, 128)
+        self.assertEqual(config.train.word_crops.max_width, 512)
+        self.assertEqual(config.train.word_crops.min_confidence, 1.0)
+        self.assertEqual(config.train.word_crops.source_weights.icdar2015, 0.5)
+        self.assertEqual(config.train.word_crops.source_weights.synthtext, 0.5)
+        self.assertFalse(config.train.early_stopping)
+        self.assertTrue(config.train.collapse_guard_enabled)
+        self.assertEqual(config.train.teacher_update_policy, "on_full_eval_accept")
+        self.assertEqual(config.train.control_interval, 250)
+        self.assertEqual(config.train.teacher_refresh_interval, 250)
         self.assertTrue(config.train.refresh_teacher_from_student)
         self.assertEqual(config.train.criterion, "maploss_v4")
         self.assertEqual(config.train.loss.char_weight, 1.0)
@@ -146,8 +189,13 @@ class CraftModernConfigTests(unittest.TestCase):
             "/training/phase3/exp/synth_full/best_checkpoint.pth",
             config.train.init_checkpoint_path,
         )
+        self.assertIn(
+            "/training/phase3/exp/icdar2015_full_guarded",
+            config.train.log_path,
+        )
         self.assertIsNone(config.train.teacher_checkpoint_path)
         self.assertTrue(config.data.pseudo_cache.enabled)
+        self.assertEqual(config.data.resize.mode, "keep_ratio_pad")
 
     def test_synth_resume_safe_config_points_to_resume_checkpoint(self) -> None:
         config = ConfigNode(load_phase2_config("synth_resume_safe"))

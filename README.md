@@ -136,7 +136,7 @@ data/raw/ctw1500/
 Dataset acquisition and local import both write manifests under `data/manifests/`, so each run has provenance for how the data arrived in the repo.
 
 The exact baseline dataset layout and annotation format are documented in
-[training/docs/DATASET_FORMAT.md](training/docs/DATASET_FORMAT.md).
+[training/docs/datasets/DATASET_FORMAT.md](training/docs/datasets/DATASET_FORMAT.md).
 
 ## Evaluation
 
@@ -150,8 +150,11 @@ the shared loader in `training/common/model_loader.py`. The loader supports:
 ## Training Docs
 
 - [training/docs/README.md](training/docs/README.md)
-- [training/docs/ROADMAP.md](training/docs/ROADMAP.md)
-- [training/docs/DATASET_FORMAT.md](training/docs/DATASET_FORMAT.md)
+- [training/docs/roadmap/ROADMAP.md](training/docs/roadmap/ROADMAP.md)
+- [training/docs/roadmap/APPLY_TO_CURRENT_PHASES.md](training/docs/roadmap/APPLY_TO_CURRENT_PHASES.md)
+- [training/docs/datasets/DATASET_FORMAT.md](training/docs/datasets/DATASET_FORMAT.md)
+- [training/docs/models/ADDING_MODEL.md](training/docs/models/ADDING_MODEL.md)
+- [training/docs/status/TRAINING_STATUS.md](training/docs/status/TRAINING_STATUS.md)
 - [training/craft/README.md](training/craft/README.md)
 - [training/phase2/README.md](training/phase2/README.md)
 - [training/phase3/README.md](training/phase3/README.md)

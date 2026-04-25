@@ -18,7 +18,7 @@ from training.common.eval_datasets import (
 )
 
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
+REPO_ROOT = Path(__file__).resolve().parents[3]
 ASSET_ROOT = REPO_ROOT / "training" / "docs" / "assets" / "dataset_gt_examples"
 
 

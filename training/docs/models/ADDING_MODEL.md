@@ -19,27 +19,27 @@ A new model family should plug into the shared surfaces under `training/common/`
 
 ## Where To Put The Code
 
-New detector families should live in their own subtree:
+New detector-family experiments should live in their own phase subtree:
 
 ```text
-training/<model_name>/
+training/phaseN/
 ```
 
 Recommended structure:
 
 ```text
-training/<model_name>/
+training/phaseN/
   README.md
   config/
-  src/
-    <package_name>/
-      __init__.py
-      models/
-      datasets/
-      runners/
+  models/
+  datasets/
+  runner.py
+  train.py
+  eval.py
 ```
 
-Do not add new model-family logic under `training/craft/` unless the work is truly part of the CRAFT baseline line.
+Do not add new model-family logic under `training/craft/` unless the work is
+truly part of the phase-1 frozen baseline line.
 
 ## Required Model Contract
 
@@ -218,7 +218,7 @@ Strongly recommended:
 
 Use this order when adding a model:
 
-1. create the new subtree under `training/<model_name>/`
+1. create the new subtree under a new `training/phaseN/`
 2. implement the detector class with the shared contract only
 3. write contract tests first
 4. make common evaluation pass

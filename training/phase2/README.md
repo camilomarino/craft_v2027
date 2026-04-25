@@ -2,37 +2,95 @@
 
 Phase 2 is the VGG/CRAFT-compatible training line.
 
-It intentionally keeps the CRAFT/VGG detector family so changes in training
-recipe can be measured without also changing the architecture. This is the main
-line for improving the legacy CRAFT baseline before moving to a new backbone.
+It keeps the legacy CRAFT detector family and changes the training recipe,
+dataset mixing, pseudo-labeling, checkpointing, and evaluation path. This phase
+is the current strong VGG baseline: it should remain architecturally conservative
+so improvements can be attributed to training mechanics rather than a new
+backbone.
+
+## Current Result
+
+The current guarded ICDAR2015 fine-tune run finished 25k steps under:
+
+```text
+training/phase2/exp/icdar2015_full_guarded/
+```
+
+Best local ICDAR2015 full-eval checkpoint:
+
+```text
+training/phase2/exp/icdar2015_full_guarded/best_checkpoint_step15500.pth
+```
+
+Metrics from the shared evaluator:
+
+```text
+precision 0.8653
+recall    0.7978
+hmean     0.8302
+```
+
+This is stronger than the local legacy CRAFT baseline and slightly above the
+local EasyOCR/runtime `craft_mlt_25k.pth` measurement in hmean. The remaining
+gap to the EasyOCR trainer README number is mainly precision, not recall.
 
 ## What This Phase Improves
 
-- Modern training loop around the legacy CRAFT architecture: AMP, AdamW, warmup
-  plus cosine decay, gradient clipping, EMA, structured logs, config snapshots,
-  run metadata, and frequent resumable checkpoints.
-- Comparable evaluation path: checkpoints are loaded through
-  `training/common/model_loader.py`, including EMA weights when present, so
-  `craft_base`, `craft_phase2`, and `craft_phase3_convnext` can be evaluated by
-  the same evaluator.
-- More stable SynthText pretraining: larger GPU-oriented batch settings, tuned
-  dataloader workers, camera-like augmentations (`jpeg`, `gamma`, noise, blur,
-  downscale), and ICDAR2015 validation during training.
-- Better ICDAR2015 fine-tuning mechanics: explicit `real_batch_size` and
-  `synth_batch_size` instead of hidden ratio math, so real/SynthText mixing is
-  visible and tunable.
-- Self-refresh pseudo-labeling for real data: ICDAR2015 character heatmaps are
-  generated with the CRAFT postprocess/confidence path, cached, prefetched before
-  training, and refreshed asynchronously while training continues.
-- Teacher refresh uses the current student/EMA state. There is no extra
-  distillation loss: the teacher only generates pseudo-character supervision.
-- Step-qualified checkpoints (`*_step{N}.pth`) plus stable aliases
-  (`last_checkpoint.pth`, `best_checkpoint.pth`) make interrupted long runs
-  resumable and auditable.
+- Training loop: AMP, AdamW, LR scheduling, gradient clipping, EMA, structured
+  stdout/train.log progress, config snapshots, run metadata, and frequent
+  resumable checkpoints.
+- Evaluation: checkpoints load through `training/common/model_loader.py`,
+  including EMA weights when present, so phase 1, phase 2, and phase 3 are
+  compared with one evaluator.
+- SynthText pretraining: larger GPU-oriented batches, tuned dataloader workers,
+  checkpointing every 250 steps, visible progress, and ICDAR2015 validation
+  during long runs.
+- ICDAR2015 fine-tuning: explicit `real_batch_size: 16` and
+  `synth_batch_size: 4`, instead of hidden ratio math.
+- Pseudo-labeling: ICDAR2015 character targets are generated with the legacy
+  CRAFT postprocess/confidence path, cached, prefetched before training, and
+  refreshed asynchronously while training continues.
+- Teacher refresh: the teacher is updated from the current student/EMA under
+  `teacher_update_policy: on_full_eval_accept`, so a bad full eval does not
+  replace a better teacher.
+- Guard rails: collapse guard, minimum recall check, accepted-teacher thresholds,
+  no early stopping by default, and checkpoint/full-eval/teacher-refresh aligned
+  on `control_interval: 250`.
+- No distillation: the teacher only generates pseudo-character supervision. The
+  student is not optimized to mimic raw teacher heatmaps.
+
+## Active Full Configs
+
+`synth_full`:
+
+- `criterion: maploss_v3`
+- `batch_size: 12`
+- `num_workers: 8`
+- `save_every_n_steps: 250`
+- `eval.fast.interval: 250`
+- `eval.full.interval: 10000`
+- `early_stopping: false`
+
+`icdar2015_full`:
+
+- `criterion: maploss_v2`
+- `real_batch_size: 16`
+- `synth_batch_size: 4`
+- `real_num_workers: 4`
+- `synth_num_workers: 8`
+- `pseudo_cache.enabled: true`
+- `pseudo_cache.prefill_before_training: true`
+- `pseudo_cache.async_updates: true`
+- `teacher_update_policy: on_full_eval_accept`
+- `teacher_refresh_interval: 250`
+- `save_every_n_steps: 250`
+- `eval.full.interval: 250`
+- `early_stopping: false`
 
 ## Training Stages
 
-- `synth_full`: SynthText pretraining for `craft_phase2`.
+- `synth_full`: SynthText pretraining for the VGG/CRAFT-compatible phase-2
+  model.
 - `icdar2015_full`: ICDAR2015 fine-tuning initialized from the SynthText best
   checkpoint, with mixed SynthText batches and pseudo-label caching.
 - `synth_smoke` and `icdar2015_smoke`: CPU-friendly regression configs for
@@ -44,17 +102,9 @@ The full ICDAR2015 recipe expects the SynthText checkpoint at:
 training/phase2/exp/synth_full/best_checkpoint.pth
 ```
 
-To resume the current interrupted SynthText run, pass the checkpoint explicitly:
-
-```bash
-python -m training.phase2.train \
-  --yaml=synth_full \
-  --set=train.resume_checkpoint=/home/camilo.marino/craft/training/phase2/exp/synth_full/last_checkpoint.pth
-```
-
 ## Entrypoints
 
-Canonical imports now live under `training.phase2`:
+Canonical imports live under `training.phase2`:
 
 ```bash
 python -m training.phase2.train --yaml=synth_smoke
@@ -62,20 +112,19 @@ python -m training.phase2.train --yaml=icdar2015_smoke
 python -m training.phase2.eval --yaml=icdar2015_full --checkpoint=/abs/path/to/checkpoint.pth
 ```
 
-The two-stage tmux helper is:
+Full runs should be launched deliberately, preferably in tmux:
 
 ```bash
-bash training/phase2/scripts/run_two_stage_chain_tmux.sh --dry-run
+python -m training.phase2.train --yaml=synth_full
+python -m training.phase2.train --yaml=icdar2015_full
 ```
-
-Remove `--dry-run` only when intentionally launching a long run.
 
 ## Boundaries
 
-This folder is intentionally phase-specific. Do not add a new `shared/` training
-implementation layer here. Cross-family evaluation belongs in
-`training/common/model_loader.py`, which is the stable common boundary for loading
-and evaluating `craft_base`, `craft_phase2`, and `craft_phase3_convnext`.
+Do not add new architecture experiments here. Keep phase 2 focused on the
+CRAFT/VGG family. If a change requires a new backbone, decoder, or substantially
+different feature hierarchy, put it in `training/phase3/`.
 
-Keep phase-2 architecture changes conservative. If the experiment requires a new
-backbone or decoder, put it in `training/phase3/` instead.
+The common boundary is model loading/evaluation in
+`training/common/model_loader.py`; broad shared training abstractions should not
+be introduced unless the phase-specific implementations have stabilized.

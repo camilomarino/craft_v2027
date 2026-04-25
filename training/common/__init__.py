@@ -29,6 +29,8 @@ from .model_loader import build_model_from_family, load_model_for_eval
 from .postprocessing import HeatmapWordPostprocessConfig
 from .training import (
     ExponentialMovingAverage,
+    build_legacy_step_scheduler,
+    build_training_scheduler,
     build_warmup_cosine_scheduler,
     environment_run_metadata,
     git_run_metadata,
@@ -63,6 +65,8 @@ __all__ = [
     "PolygonIoUEvaluator",
     "WordBoxPrediction",
     "ExponentialMovingAverage",
+    "build_legacy_step_scheduler",
+    "build_training_scheduler",
     "build_warmup_cosine_scheduler",
     "environment_run_metadata",
     "git_run_metadata",

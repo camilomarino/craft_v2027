@@ -58,6 +58,8 @@ train:
   n_min_neg: 1000
   freeze_backbone: false
   freeze_backbone_steps: 0
+  word_crops:
+    enabled: false
   selection_metric: "hmean"
   early_stopping: false
   patience: 1
@@ -92,6 +94,13 @@ data:
   enlarge_affinity: [0.5, 0.5]
   vis_opt: false
   sample: 2
+  resize:
+    mode: "keep_ratio_pad"
+    image_interpolation: "auto"
+    heatmap_interpolation: "auto"
+    mask_interpolation: "nearest"
+    pad_image_value: "mean"
+    pad_confidence_value: 0.0
   image_aug: null
   aug:
     random_scale:

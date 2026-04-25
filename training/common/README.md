@@ -155,7 +155,7 @@ The repo should keep formatting and import ordering configuration in version con
 
 Tool adoption should remain conservative: do not migrate core runtime code to new framework dependencies unless the dependency is already part of the validated environment.
 
-For the full step-by-step model integration guide, see [../docs/ADDING_MODEL.md](../docs/ADDING_MODEL.md).
+For the full step-by-step model integration guide, see [../docs/models/ADDING_MODEL.md](../docs/models/ADDING_MODEL.md).
 
 This allows:
 

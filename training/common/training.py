@@ -102,6 +102,51 @@ def build_warmup_cosine_scheduler(
     return torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda=lr_lambda)
 
 
+def build_legacy_step_scheduler(
+    optimizer: torch.optim.Optimizer,
+    *,
+    milestones: list[int] | tuple[int, ...],
+    gamma: float = 0.2,
+) -> torch.optim.lr_scheduler.LambdaLR:
+    resolved_milestones = sorted(int(step) for step in milestones)
+    gamma = float(gamma)
+
+    def lr_lambda(step: int) -> float:
+        passed = sum(1 for milestone in resolved_milestones if int(step) >= milestone)
+        return gamma**passed
+
+    return torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda=lr_lambda)
+
+
+def build_training_scheduler(
+    optimizer: torch.optim.Optimizer,
+    config: Any,
+) -> torch.optim.lr_scheduler.LambdaLR:
+    train_cfg = getattr(config, "train", config)
+    scheduler_name = str(train_cfg.get("scheduler", "warmup_cosine"))
+    if scheduler_name == "warmup_cosine":
+        return build_warmup_cosine_scheduler(
+            optimizer,
+            total_steps=int(train_cfg.max_steps),
+            warmup_steps=int(train_cfg.warmup_steps),
+            min_lr_ratio=float(train_cfg.min_lr_ratio),
+        )
+    if scheduler_name == "legacy_step_decay":
+        milestones = train_cfg.get("lr_decay_steps")
+        if milestones is None:
+            lr_decay = train_cfg.get("lr_decay")
+            if lr_decay is None:
+                milestones = []
+            else:
+                milestones = [int(lr_decay), int(lr_decay) * 2]
+        return build_legacy_step_scheduler(
+            optimizer,
+            milestones=list(milestones),
+            gamma=float(train_cfg.get("lr_decay_gamma", train_cfg.get("gamma", 0.2))),
+        )
+    raise ValueError(f"Unknown scheduler: {scheduler_name}")
+
+
 def move_batch_to_device(batch: ModelBatch, device: torch.device | str) -> ModelBatch:
     resolved = torch.device(device)
 
