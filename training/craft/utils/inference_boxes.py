@@ -185,9 +185,9 @@ def load_synthtext_gt(data_folder):
         words = [t for t in words if len(t) > 0]
 
         if len(words) != len(wordbox):
-            import ipdb
-
-            ipdb.set_trace()
+            usable_count = min(len(words), len(wordbox))
+            words = words[:usable_count]
+            wordbox = wordbox[:usable_count]
 
         single_img_bboxes = []
         for j in range(len(words)):

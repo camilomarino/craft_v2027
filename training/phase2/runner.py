@@ -16,10 +16,10 @@ from torch.utils.data import DataLoader
 
 from training.common import (
     ExponentialMovingAverage,
-    PolygonIoUEvaluator,
     build_training_scheduler,
     environment_run_metadata,
     evaluate_samples,
+    evaluator_for_dataset,
     git_run_metadata,
     infer_run_artifact_dir,
     move_batch_to_device,
@@ -153,6 +153,34 @@ class Phase2CraftRunner(TrainerRunner):
         if f"step{step}" in stem:
             return str(resolved)
         return str(resolved.with_name(f"{stem}_step{step}{suffix}"))
+
+    def _keep_all_step_checkpoints(self, config: Any) -> bool:
+        return bool(config.train.get("keep_step_checkpoints", False))
+
+    def _should_write_step_checkpoint(self, config: Any, *, label: str) -> bool:
+        if self._keep_all_step_checkpoints(config):
+            return True
+        return label == "best"
+
+    def _prune_step_checkpoints(
+        self,
+        path: str | None,
+        *,
+        keep_paths: set[str] | None = None,
+    ) -> None:
+        if not path:
+            return
+        resolved = Path(path)
+        suffix = resolved.suffix or ".pth"
+        pattern = f"{resolved.stem}_step*{suffix}"
+        keep_resolved = {str(Path(item).resolve()) for item in (keep_paths or set())}
+        for candidate in resolved.parent.glob(pattern):
+            if str(candidate.resolve()) in keep_resolved:
+                continue
+            try:
+                candidate.unlink()
+            except FileNotFoundError:
+                continue
 
     def _write_run_artifacts(
         self,
@@ -794,7 +822,9 @@ class Phase2CraftRunner(TrainerRunner):
             state=state,
             extra=extra,
         )
-        step_path = self._step_checkpoint_path(path, step)
+        step_path = None
+        if self._should_write_step_checkpoint(config, label=label):
+            step_path = self._step_checkpoint_path(path, step)
         if step_path is not None and step_path != path:
             self._save_runner_checkpoint(
                 model,
@@ -809,6 +839,9 @@ class Phase2CraftRunner(TrainerRunner):
                 state=state,
                 extra=extra,
             )
+        if not self._keep_all_step_checkpoints(config):
+            keep_paths = {step_path} if step_path else set()
+            self._prune_step_checkpoints(path, keep_paths=keep_paths)
         self._log_event(
             config,
             f"checkpoint label={label} step={step} path={step_path or path}",
@@ -830,7 +863,7 @@ class Phase2CraftRunner(TrainerRunner):
         max_samples = int(section.get("max_samples", 0))
         if max_samples > 0:
             samples = samples[:max_samples]
-        evaluator = PolygonIoUEvaluator()
+        evaluator = evaluator_for_dataset(str(config.eval.dataset_name))
         model.eval()
         try:
             if ema is not None:

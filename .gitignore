@@ -28,6 +28,31 @@ training/phase2/vis_result
 training/phase2/vis_result/
 training/phase3/exp
 training/phase3/exp/
+training/phase3_b/exp
+training/phase3_b/exp/
 training/phase3/vis_result
 training/phase3/vis_result/
+training/phase4/exp
+training/phase4/exp/
+training/phase4/vis_result
+training/phase4/vis_result/
+training/phase5/exp
+training/phase5/exp/
+training/phase5/vis_result
+training/phase5/vis_result/
+training/phase6/exp
+training/phase6/exp/
+training/phase6/vis_result
+training/phase6/vis_result/
 .codex
+
+# Generated diagnostics are local by default. Commit specific reports only when
+# explicitly documented below.
+debug/
+native_postprocess_full_report/
+native_postprocess_probe/
+reports/*
+!reports/
+!reports/phase2_vs_phase6_berrutti_full_fair/
+!reports/phase2_vs_phase6_berrutti_full_fair/**
+reports/phase2_vs_phase6_berrutti_full_fair/**/*.jpg

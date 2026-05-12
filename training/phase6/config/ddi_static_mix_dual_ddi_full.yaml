@@ -1,0 +1,337 @@
+runtime:
+  vis_test_dir: "${TRAINING_ROOT}/vis_result/"
+
+model:
+  pretrained: false
+  freeze: false
+  amp: true
+  postprocess:
+    text_threshold: 0.75
+    link_threshold: 0.2
+    low_text: 0.5
+    min_component_size: 10
+    output_stride: 2
+    poly: false
+
+train:
+  device: "cuda:0"
+  batch_size: 20
+  ddi_batch_size: 3
+  ddi_full_batch_size: 1
+  ddi_full_step_fraction: 0.15
+  icdar2015_batch_size: 6
+  rest_real_batch_size: 5
+  synth_batch_size: 6
+  num_workers: 0
+  ddi_num_workers: 6
+  ddi_full_num_workers: 1
+  real_num_workers: 4
+  synth_num_workers: 8
+  persistent_workers: true
+  prefetch_factor: 1
+  shuffle: true
+  pin_memory: false
+  drop_last: false
+  amp: true
+  amp_init_scale: 256.0
+  lr: 0.0001
+  weight_decay: 0.00001
+  scheduler: "legacy_step_decay"
+  lr_decay_steps: [7500, 15000]
+  lr_decay_gamma: 0.2
+  backbone_lr_scale: 0.5
+  head_lr_scale: 1.0
+  no_decay_on_bias_and_norm: true
+  warmup_steps: 500
+  min_lr_ratio: 0.05
+  use_ema: true
+  ema_decay: 0.999
+  grad_clip_norm: 5.0
+  gradient_accumulation_steps: 1
+  max_steps: 25000
+  seed: 1337
+  deterministic: false
+  deterministic_warn_only: false
+  cudnn_benchmark: true
+  criterion: "maploss_v2"
+  loss:
+    source_dataset_weighting:
+      enabled: true
+      strict: true
+      groups:
+        - name: "ddi100_local"
+          datasets: ["ddi100"]
+          weight: 0.15
+        - name: "ddi100_full"
+          datasets: ["ddi100_full"]
+          weight: 0.15
+        - name: "icdar2015"
+          datasets: ["icdar2015"]
+          weight: 0.20
+        - name: "rest"
+          datasets: ["__other__"]
+          weight: 0.20
+        - name: "synthtext"
+          datasets: ["synthtext"]
+          weight: 0.30
+  neg_rto: 0.3
+  n_min_neg: 5000
+  freeze_backbone: false
+  freeze_backbone_steps: 0
+  selection_metric: "hmean"
+  early_stopping: false
+  patience: 2
+  min_delta: 0.001
+  min_evals_before_stop: 3
+  collapse_guard_enabled: true
+  collapse_guard_zero_hmean: 0.0
+  collapse_guard_max_hmean_drop: 0.05
+  collapse_guard_min_recall: 0.10
+  max_empty_target_fraction: 1.0
+  init_checkpoint_path: "${TRAINING_ROOT}/../phase2/exp/icdar2015_full_guarded/last_checkpoint.pth"
+  strict_init_checkpoint_load: true
+  resume_checkpoint: null
+  teacher_checkpoint_path: "${TRAINING_ROOT}/../phase2/exp/icdar2015_full_guarded/last_checkpoint.pth"
+  refresh_teacher_from_student: false
+  teacher_refresh_interval: 0
+  teacher_update_policy: "static_prefill"
+  teacher_accept_max_hmean_drop: 0.02
+  teacher_accept_min_recall: 0.10
+  save_checkpoint_path: "${TRAINING_ROOT}/exp/ddi_static_mix_dual_ddi/last_checkpoint.pth"
+  last_checkpoint_path: "${TRAINING_ROOT}/exp/ddi_static_mix_dual_ddi/last_checkpoint.pth"
+  best_checkpoint_path: "${TRAINING_ROOT}/exp/ddi_static_mix_dual_ddi/best_checkpoint.pth"
+  control_interval: 250
+  save_every_n_steps: 250
+  keep_step_checkpoints: false
+  log_every_n_steps: 25
+  history_path: "${TRAINING_ROOT}/exp/ddi_static_mix_dual_ddi/history.json"
+  run_metadata_path: "${TRAINING_ROOT}/exp/ddi_static_mix_dual_ddi/run_metadata.json"
+  config_snapshot_path: "${TRAINING_ROOT}/exp/ddi_static_mix_dual_ddi/config_snapshot.json"
+  log_path: "${TRAINING_ROOT}/exp/ddi_static_mix_dual_ddi/train.log"
+
+data:
+  dataset_name: "ddi_static_mix"
+  root: "${DATA_ROOT}/raw"
+  output_size: 768
+  mean: [0.485, 0.456, 0.406]
+  variance: [0.229, 0.224, 0.225]
+  gauss_init_size: 200
+  gauss_sigma: 40
+  enlarge_region: [0.5, 0.5]
+  enlarge_affinity: [0.5, 0.5]
+  vis_opt: false
+  pseudo_vis_opt: false
+  sample: -1
+  do_not_care_label: ["###", ""]
+  ddi100:
+    root: "${DDI100_ROOT}/"
+    dataset_name: "ddi100"
+    split: "train"
+    saved_gt_dir: null
+    tiling:
+      enabled: true
+      tile_source_size: 736
+      tiles_per_image_epoch: 8
+      target_mean_box_height: 30
+      max_retries: 20
+      pad_value: 255
+    aug:
+      random_scale:
+        option: false
+        range: [1.0, 1.0]
+      random_rotate:
+        option: false
+        max_angle: 0
+      random_crop:
+        option: false
+        version: "random_crop"
+      random_horizontal_flip:
+        option: false
+      random_colorjitter:
+        option: false
+        brightness: 0.0
+        contrast: 0.0
+        saturation: 0.0
+        hue: 0.0
+  ddi100_full:
+    enabled: true
+    root: "${DDI100_ROOT}/"
+    dataset_name: "ddi100_full"
+    split: "train"
+    output_size: 2560
+    saved_gt_dir: null
+    resize:
+      keep_aspect: true
+      pad_value: 255
+    tiling:
+      enabled: false
+    aug:
+      random_scale:
+        option: false
+        range: [1.0, 1.0]
+      random_rotate:
+        option: false
+        max_angle: 0
+      random_crop:
+        option: false
+        version: "random_crop"
+      random_horizontal_flip:
+        option: false
+      random_colorjitter:
+        option: false
+        brightness: 0.0
+        contrast: 0.0
+        saturation: 0.0
+        hue: 0.0
+  real_mix:
+    root: "${DATA_ROOT}/raw"
+    saved_gt_dir: null
+    pseudo_vis_opt: false
+    do_not_care_label: ["###", ""]
+    watershed:
+      version: "skimage"
+      sure_fg_th: 0.75
+      sure_bg_th: 0.05
+    pseudo_cache:
+      enabled: true
+      cache_dir: "${TRAINING_ROOT}/exp/ddi_static_mix_full/static_pseudo_cache"
+      refresh_device: "cuda:0"
+      prefill_before_training: true
+      async_updates: false
+      require_prefilled_cache: true
+    real_datasets:
+      - name: "icdar2015"
+        root: "${DATA_ROOT}/raw/icdar2015"
+        split: "train"
+        repeat: 3
+      - name: "icdar2017_mlt"
+        root: "${DATA_ROOT}/raw/icdar2017_mlt"
+        split: "train"
+        repeat: 1
+      - name: "icdar2013"
+        root: "${DATA_ROOT}/raw/icdar2013"
+        split: "train"
+        repeat: 2
+      - name: "totaltext"
+        root: "${DATA_ROOT}/raw/totaltext"
+        split: "train"
+        repeat: 2
+      - name: "ctw1500"
+        root: "${DATA_ROOT}/raw/ctw1500"
+        split: "train"
+        repeat: 1
+      - name: "msra_td500"
+        root: "${DATA_ROOT}/raw/msra_td500"
+        split: "train"
+        repeat: 1
+  synthtext:
+    root: "${SYNTHTEXT_ROOT}/"
+    saved_gt_dir: null
+    sample: -1
+    vis_opt: false
+    aug:
+      random_scale:
+        option: false
+        range: [1.0, 1.5, 2.0]
+      random_rotate:
+        option: false
+        max_angle: 20
+      random_crop:
+        option: true
+        version: "random_resize_crop_synth"
+        rnd_threshold: 1.0
+      random_horizontal_flip:
+        option: false
+      random_colorjitter:
+        option: true
+        brightness: 0.2
+        contrast: 0.2
+        saturation: 0.2
+        hue: 0.2
+  image_aug:
+    jpeg:
+      probability: 0.15
+      quality_range: [45, 95]
+    gamma:
+      probability: 0.15
+      range: [0.80, 1.30]
+    gaussian_noise:
+      probability: 0.05
+      std_range: [0.003, 0.015]
+    blur:
+      probability: 0.10
+      kernel_choices: [3]
+    downscale:
+      probability: 0.10
+      scale_range: [0.65, 0.95]
+  aug:
+    random_scale:
+      option: false
+      range: [1.0, 1.5, 2.0]
+    random_rotate:
+      option: true
+      max_angle: 20
+    random_crop:
+      option: true
+      version: "random_resize_crop"
+      scale: [0.03, 0.4]
+      ratio: [0.75, 1.33]
+      rnd_threshold: 1.0
+    random_horizontal_flip:
+      option: true
+    random_colorjitter:
+      option: true
+      brightness: 0.2
+      contrast: 0.2
+      saturation: 0.2
+      hue: 0.2
+
+eval:
+  enabled: true
+  dataset_name: "icdar2015"
+  root: "${ICDAR2015_ROOT}/"
+  split: "test"
+  canvas_size: 2240
+  mag_ratio: 1.75
+  fast:
+    enabled: true
+    interval: 250
+    max_samples: 25
+  full:
+    enabled: true
+    interval: 10000
+    max_samples: 500
+  additional_datasets:
+    - dataset_name: "ddi100"
+      root: "${DDI100_ROOT}/"
+      split: "test"
+      canvas_size: 2240
+      mag_ratio: 1.75
+      tiling:
+        enabled: true
+        tile_source_size: 736
+        tile_input_size: 768
+        overlap: 0.5
+        tile_batch_size: 8
+        pad_value: 255
+      fast:
+        enabled: true
+        interval: 250
+        max_samples: 5
+      full:
+        enabled: false
+        interval: 10000
+        max_samples: 50
+    - dataset_name: "berrutti"
+      root: "/home/camilo.marino/berrutti_dataset_v3"
+      split: "all"
+      canvas_size: 2240
+      mag_ratio: 1.75
+      fast:
+        enabled: true
+        interval: 250
+        max_samples: 25
+      full:
+        enabled: false
+        interval: 10000
+        max_samples: 175

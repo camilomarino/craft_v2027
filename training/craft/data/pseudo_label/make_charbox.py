@@ -27,12 +27,9 @@ class PseudoCharBoxBuilder:
         h = max(
             int(np.linalg.norm(box[0] - box[3])), int(np.linalg.norm(box[1] - box[2]))
         )
-        try:
-            word_ratio = h / w
-        except:
-            import ipdb
-
-            ipdb.set_trace()
+        if w <= 0 or h <= 0:
+            raise ValueError(f"Invalid word bbox size: width={w}, height={h}")
+        word_ratio = h / w
 
         one_char_ratio = min(h, w) / (max(h, w) / len(word))
 

@@ -9,6 +9,7 @@ from unittest.mock import patch
 from training.craft.src.craftlab.datasets import (
     DownloadSource,
     _download_from_sources,
+    _prepare_ddi100,
     _prepare_manual_dataset,
     _source_candidates_for_dataset,
 )
@@ -97,3 +98,55 @@ class DatasetPrepareTests(unittest.TestCase):
         extract_archive.assert_not_called()
         copy_dataset.assert_called_once()
         self.assertEqual(copy_dataset.call_args.kwargs["source_root"], stage_dir)
+
+    def test_prepare_ddi100_uses_yandex_file_listing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir) / "ddi100"
+            downloaded: list[tuple[str, Path]] = []
+
+            def fake_download(
+                *,
+                public_url: str,
+                remote_path: str,
+                destination: Path,
+                expected_size: int | None,
+            ) -> None:
+                downloaded.append((remote_path, destination))
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_bytes(b"payload")
+
+            def fake_extract(archive_path: Path, books_dir: Path) -> Path:
+                part_dir = books_dir / archive_path.stem
+                (part_dir / "gen_imgs").mkdir(parents=True)
+                (part_dir / "gen_boxes").mkdir()
+                return part_dir
+
+            with patch(
+                "training.craft.src.craftlab.datasets.ddi100_root",
+                return_value=root,
+            ), patch(
+                "training.craft.src.craftlab.datasets.data_root",
+                return_value=Path(tmpdir),
+            ), patch(
+                "training.craft.src.craftlab.datasets._yandex_public_items",
+                return_value=[
+                    {"name": "01.zip"},
+                    {"name": "train.pickle"},
+                    {"name": "test.pickle"},
+                    {"name": "README.md"},
+                ],
+            ), patch(
+                "training.craft.src.craftlab.datasets._download_ddi100_file",
+                side_effect=fake_download,
+            ), patch(
+                "training.craft.src.craftlab.datasets._extract_ddi100_part",
+                side_effect=fake_extract,
+            ):
+                output = _prepare_ddi100()
+
+            self.assertEqual(output, root)
+            self.assertEqual(
+                [remote_path for remote_path, _destination in downloaded],
+                ["/01.zip", "/test.pickle", "/train.pickle"],
+            )
+            self.assertTrue((root / "download_manifest.json").exists())

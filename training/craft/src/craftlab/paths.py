@@ -50,6 +50,10 @@ EXPECTED_CTW1500_DIRS = (
     "test_gts",
 )
 
+EXPECTED_DDI100_DIRS = (
+    "books",
+)
+
 
 def repo_root() -> Path:
     return Path(__file__).resolve().parents[4]
@@ -91,6 +95,10 @@ def ctw1500_root() -> Path:
     return data_root() / "raw" / "ctw1500"
 
 
+def ddi100_root() -> Path:
+    return data_root() / "raw" / "ddi100"
+
+
 def dataset_roots() -> dict[str, str]:
     return {
         "REPO_ROOT": str(repo_root()),
@@ -103,6 +111,7 @@ def dataset_roots() -> dict[str, str]:
         "MSRA_TD500_ROOT": str(msra_td500_root()),
         "TOTALTEXT_ROOT": str(totaltext_root()),
         "CTW1500_ROOT": str(ctw1500_root()),
+        "DDI100_ROOT": str(ddi100_root()),
     }
 
 
@@ -161,6 +170,7 @@ def ensure_repo_data_dirs() -> None:
         msra_td500_root(),
         totaltext_root(),
         ctw1500_root(),
+        ddi100_root(),
     ):
         path.mkdir(parents=True, exist_ok=True)
 

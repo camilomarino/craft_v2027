@@ -1,0 +1,122 @@
+runtime:
+  vis_test_dir: "${TRAINING_ROOT}/vis_result/"
+
+model:
+  amp: true
+  use_hf_backbone: true
+  pretrained_name: null
+  encoder_depths: [3, 3, 9, 3]
+  encoder_dims: [96, 192, 384, 768]
+  decoder_channels: [256, 192, 128, 64, 32]
+  shallow_channels: 32
+  pyramid_channels: 96
+  detail_channels: 32
+  head_channels: 32
+  decoder_norm: "groupnorm"
+  postprocess:
+    text_threshold: 0.75
+    link_threshold: 0.2
+    low_text: 0.5
+    min_component_size: 10
+    output_stride: 2
+    poly: false
+
+train:
+  device: "cuda:0"
+  batch_size: 12
+  num_workers: 8
+  shuffle: true
+  pin_memory: false
+  drop_last: true
+  amp: true
+  lr: 0.0001
+  weight_decay: 0.00001
+  backbone_lr_scale: 0.5
+  head_lr_scale: 1.0
+  layer_decay: 1.0
+  no_decay_on_bias_and_norm: true
+  warmup_steps: 1000
+  min_lr_ratio: 0.05
+  use_ema: true
+  ema_decay: 0.999
+  grad_clip_norm: 5.0
+  gradient_accumulation_steps: 1
+  max_steps: 50000
+  seed: 1337
+  deterministic: true
+  deterministic_warn_only: true
+  cudnn_benchmark: false
+  criterion: "maploss_v3"
+  neg_rto: 1.0
+  n_min_neg: 1000
+  freeze_backbone: false
+  freeze_backbone_steps: 0
+  selection_metric: "hmean"
+  early_stopping: false
+  patience: 5
+  min_delta: 0.001
+  min_evals_before_stop: 2
+  max_empty_target_fraction: 1.0
+  resume_checkpoint: "${TRAINING_ROOT}/exp/synth_complete/last_checkpoint.pth"
+  save_checkpoint_path: "${TRAINING_ROOT}/exp/synth_complete_resume/last_checkpoint.pth"
+  last_checkpoint_path: "${TRAINING_ROOT}/exp/synth_complete_resume/last_checkpoint.pth"
+  best_checkpoint_path: "${TRAINING_ROOT}/exp/synth_complete_resume/best_checkpoint.pth"
+  save_every_n_steps: 1000
+  keep_step_checkpoints: false
+  history_path: "${TRAINING_ROOT}/exp/synth_complete_resume/history.json"
+  run_metadata_path: "${TRAINING_ROOT}/exp/synth_complete_resume/run_metadata.json"
+  config_snapshot_path: "${TRAINING_ROOT}/exp/synth_complete_resume/config_snapshot.json"
+  teacher_checkpoint_path: null
+
+data:
+  dataset_name: "synthtext"
+  root: "${SYNTHTEXT_ROOT}/"
+  saved_gt_dir: null
+  output_size: 768
+  mean: [0.485, 0.456, 0.406]
+  variance: [0.229, 0.224, 0.225]
+  gauss_init_size: 200
+  gauss_sigma: 40
+  enlarge_region: [0.5, 0.5]
+  enlarge_affinity: [0.5, 0.5]
+  vis_opt: false
+  sample: -1
+  image_aug:
+    gaussian_noise_std: 0.01
+    avg_blur_kernel: 3
+    downscale_factor: 0.75
+  aug:
+    random_scale:
+      option: false
+      range: [1.0, 1.5, 2.0]
+    random_rotate:
+      option: false
+      max_angle: 20
+    random_crop:
+      option: true
+      version: "random_resize_crop_synth"
+      rnd_threshold: 1.0
+    random_horizontal_flip:
+      option: false
+    random_colorjitter:
+      option: true
+      brightness: 0.2
+      contrast: 0.2
+      saturation: 0.2
+      hue: 0.2
+
+eval:
+  enabled: false
+  dataset_name: "icdar2015"
+  root: "${ICDAR2015_ROOT}/"
+  split: "test"
+  canvas_size: 2240
+  mag_ratio: 1.75
+  fast:
+    enabled: false
+    interval: 0
+    max_samples: 0
+  full:
+    enabled: false
+    interval: 0
+    max_samples: 0

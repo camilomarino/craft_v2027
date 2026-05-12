@@ -24,8 +24,8 @@ model:
 train:
   device: "cuda:0"
   batch_size: 16
-  real_batch_size: 16
-  synth_batch_size: 4
+  real_batch_size: 12
+  synth_batch_size: 3
   num_workers: 0
   real_num_workers: 4
   synth_num_workers: 8
@@ -87,6 +87,27 @@ train:
     source_weights:
       icdar2015: 0.5
       synthtext: 0.5
+  multiscale:
+    enabled: true
+    base_output_size: 768
+    batch_size_policy: "constant_pixels"
+    sizes:
+      - output_size: 512
+        batch_size: 20
+        synth_batch_size: 5
+        weight: 0.10
+      - output_size: 768
+        batch_size: 10
+        synth_batch_size: 2
+        weight: 0.40
+      - output_size: 1024
+        batch_size: 5
+        synth_batch_size: 1
+        weight: 0.35
+      - output_size: 2048
+        batch_size: 1
+        synth_batch_size: 0
+        weight: 0.15
   selection_metric: "hmean"
   early_stopping: false
   patience: 2
@@ -108,7 +129,7 @@ train:
   best_checkpoint_path: "${TRAINING_ROOT}/exp/icdar2015_full_guarded/best_checkpoint.pth"
   control_interval: 250
   save_every_n_steps: 250
-  keep_step_checkpoints: true
+  keep_step_checkpoints: false
   log_every_n_steps: 25
   teacher_refresh_interval: 250
   refresh_teacher_from_student: true

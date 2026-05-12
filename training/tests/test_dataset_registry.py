@@ -15,6 +15,7 @@ class DatasetRegistryTests(unittest.TestCase):
             names,
             {
                 "ctw1500",
+                "ddi100",
                 "icdar2013",
                 "icdar2015",
                 "icdar2017_mlt",
@@ -51,3 +52,18 @@ class DatasetRegistryTests(unittest.TestCase):
                 status = validate_dataset("msra_td500")
 
         self.assertTrue(status["ok"])
+
+    def test_validate_ddi100_reports_missing_split_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            (root / "books").mkdir()
+            with patch(
+                "training.craft.src.craftlab.datasets.ddi100_root",
+                return_value=root,
+            ):
+                status = validate_dataset("ddi100")
+
+        self.assertFalse(status["ok"])
+        self.assertTrue(
+            any("train.pickle" in problem for problem in status["problems"])
+        )

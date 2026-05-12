@@ -1,13 +1,16 @@
 PYTHON ?= python3
 CLI = PYTHONPATH=training/craft/src $(PYTHON) -m craftlab
 
-.PHONY: dataset-list prepare-baseline-data import-existing-layout check-layout smoke train-baseline eval-baseline test
+.PHONY: dataset-list prepare-baseline-data prepare-ddi100-data import-existing-layout check-layout smoke train-baseline eval-baseline test
 
 dataset-list:
 	$(CLI) dataset list
 
 prepare-baseline-data:
 	$(CLI) dataset prepare synthtext icdar2015
+
+prepare-ddi100-data:
+	$(CLI) dataset prepare ddi100
 
 import-existing-layout:
 	$(CLI) dataset import synthtext icdar2015

@@ -39,8 +39,26 @@ def _build_craft_phase2(config: Any) -> DetectorModel:
     return build_model(config)
 
 
+def _build_craft_phase5(config: Any) -> DetectorModel:
+    from training.phase5.train import build_model
+
+    return build_model(config)
+
+
+def _build_craft_phase6(config: Any) -> DetectorModel:
+    from training.phase6.train import build_model
+
+    return build_model(config)
+
+
 def _build_craft_phase3_convnext(config: Any) -> DetectorModel:
     from training.phase3.train import build_model
+
+    return build_model(config)
+
+
+def _build_craft_phase4_convnext(config: Any) -> DetectorModel:
+    from training.phase4.train import build_model
 
     return build_model(config)
 
@@ -48,7 +66,10 @@ def _build_craft_phase3_convnext(config: Any) -> DetectorModel:
 MODEL_BUILDERS: dict[str, ModelBuilder] = {
     "craft_base": _build_craft_base,
     "craft_phase2": _build_craft_phase2,
+    "craft_phase5": _build_craft_phase5,
+    "craft_phase6": _build_craft_phase6,
     "craft_phase3_convnext": _build_craft_phase3_convnext,
+    "craft_phase4_convnext": _build_craft_phase4_convnext,
 }
 
 

@@ -373,7 +373,8 @@ class CustomDataset(CraftBaseDataset):
         self.gpu = gpu
 
     def load_img_gt_box(self, img_gt_box_path):
-        lines = open(img_gt_box_path, encoding="utf-8").readlines()
+        with open(img_gt_box_path, encoding="utf-8") as handle:
+            lines = handle.readlines()
         word_bboxes = []
         words = []
         for line in lines:

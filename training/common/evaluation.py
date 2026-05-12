@@ -207,6 +207,181 @@ class PolygonIoUEvaluator:
         }
 
 
+class LineCoverageEvaluator:
+    evaluator_name = "line_coverage"
+
+    def __init__(
+        self,
+        *,
+        pred_inside_constraint: float = 0.5,
+        line_horizontal_coverage_constraint: float = 0.25,
+        area_precision_constraint: float = 0.5,
+    ) -> None:
+        self.pred_inside_constraint = pred_inside_constraint
+        self.line_horizontal_coverage_constraint = line_horizontal_coverage_constraint
+        self.area_precision_constraint = area_precision_constraint
+
+    def _safe_polygon(self, points: Any) -> Polygon | None:
+        points_array = np.asarray(points, dtype=np.float32)
+        if (
+            points_array.ndim != 2
+            or points_array.shape[0] < 3
+            or points_array.shape[1] != 2
+        ):
+            return None
+        try:
+            polygon = Polygon(points_array)
+        except (TypeError, ValueError):
+            return None
+        if not polygon.is_valid or polygon.area <= 0:
+            return None
+        return polygon
+
+    @staticmethod
+    def _merged_interval_length(intervals: list[tuple[float, float]]) -> float:
+        if not intervals:
+            return 0.0
+        merged = []
+        for start, end in sorted(intervals):
+            if end <= start:
+                continue
+            if not merged or start > merged[-1][1]:
+                merged.append([start, end])
+            else:
+                merged[-1][1] = max(merged[-1][1], end)
+        return float(sum(end - start for start, end in merged))
+
+    def evaluate_image(
+        self, gt: list[dict[str, Any]], pred: list[dict[str, Any]]
+    ) -> dict[str, Any]:
+        gt_polygons: list[Polygon] = []
+        gt_points: list[Any] = []
+        gt_dont_care_indices: list[int] = []
+        for sample_gt in gt:
+            polygon = self._safe_polygon(sample_gt["points"])
+            if polygon is None:
+                continue
+            gt_polygons.append(polygon)
+            gt_points.append(sample_gt["points"])
+            if sample_gt["ignore"]:
+                gt_dont_care_indices.append(len(gt_polygons) - 1)
+
+        det_polygons: list[Polygon] = []
+        det_points: list[Any] = []
+        det_dont_care_indices: list[int] = []
+        for sample_pred in pred:
+            polygon = self._safe_polygon(sample_pred["points"])
+            if polygon is None:
+                continue
+            det_index = len(det_polygons)
+            det_polygons.append(polygon)
+            det_points.append(sample_pred["points"])
+            for dont_care_index in gt_dont_care_indices:
+                dont_care_polygon = gt_polygons[dont_care_index]
+                overlap = dont_care_polygon.intersection(polygon).area / polygon.area
+                if overlap > self.area_precision_constraint:
+                    det_dont_care_indices.append(det_index)
+                    break
+
+        matched_det_indices: set[int] = set()
+        pairs: list[dict[str, Any]] = []
+        matched_gt = 0
+        for gt_index, gt_polygon in enumerate(gt_polygons):
+            if gt_index in gt_dont_care_indices:
+                continue
+            min_x, _min_y, max_x, _max_y = gt_polygon.bounds
+            gt_width = max(float(max_x - min_x), 1e-6)
+            intervals: list[tuple[float, float]] = []
+            gt_matched_dets: list[int] = []
+            for det_index, det_polygon in enumerate(det_polygons):
+                if det_index in det_dont_care_indices:
+                    continue
+                intersection = gt_polygon.intersection(det_polygon)
+                if intersection.is_empty:
+                    continue
+                inside_ratio = intersection.area / det_polygon.area
+                if inside_ratio < self.pred_inside_constraint:
+                    continue
+                det_min_x, _det_min_y, det_max_x, _det_max_y = det_polygon.bounds
+                intervals.append((max(float(det_min_x), min_x), min(float(det_max_x), max_x)))
+                gt_matched_dets.append(det_index)
+                matched_det_indices.add(det_index)
+
+            horizontal_coverage = self._merged_interval_length(intervals) / gt_width
+            if horizontal_coverage >= self.line_horizontal_coverage_constraint:
+                matched_gt += 1
+                for det_index in gt_matched_dets:
+                    pairs.append({"gt": gt_index, "det": det_index})
+
+        num_gt_care = len(gt_polygons) - len(gt_dont_care_indices)
+        num_det_care = len(det_polygons) - len(det_dont_care_indices)
+        precision = 0 if num_det_care == 0 else len(matched_det_indices) / num_det_care
+        recall = 0 if num_gt_care == 0 else matched_gt / num_gt_care
+        hmean = (
+            0
+            if precision + recall == 0
+            else 2.0 * precision * recall / (precision + recall)
+        )
+        return {
+            "precision": float(precision),
+            "recall": float(recall),
+            "hmean": float(hmean),
+            "pairs": pairs,
+            "iouMat": [],
+            "gtPolPoints": gt_points,
+            "detPolPoints": det_points,
+            "gtCare": num_gt_care,
+            "detCare": num_det_care,
+            "gtDontCare": gt_dont_care_indices,
+            "detDontCare": det_dont_care_indices,
+            "detMatched": len(matched_det_indices),
+            "gtMatched": matched_gt,
+            "evaluationLog": (
+                f"GT lines: {len(gt_polygons)} ({len(gt_dont_care_indices)} don't care)\n"
+                f"DET polygons: {len(det_polygons)} ({len(det_dont_care_indices)} don't care)\n"
+                f"Matched GT lines: {matched_gt}\n"
+                f"Matched DET polygons: {len(matched_det_indices)}\n"
+            ),
+        }
+
+    def combine_results(self, results: list[dict[str, Any]]) -> dict[str, float]:
+        num_global_care_gt = 0
+        num_global_care_det = 0
+        matched_gt_sum = 0
+        matched_det_sum = 0
+        for result in results:
+            num_global_care_gt += result["gtCare"]
+            num_global_care_det += result["detCare"]
+            matched_gt_sum += result.get("gtMatched", 0)
+            matched_det_sum += result["detMatched"]
+
+        recall = (
+            0 if num_global_care_gt == 0 else float(matched_gt_sum) / num_global_care_gt
+        )
+        precision = (
+            0
+            if num_global_care_det == 0
+            else float(matched_det_sum) / num_global_care_det
+        )
+        hmean = (
+            0
+            if recall + precision == 0
+            else 2.0 * recall * precision / (recall + precision)
+        )
+        return {
+            "precision": precision,
+            "recall": recall,
+            "hmean": hmean,
+        }
+
+
+def evaluator_for_dataset(dataset_name: str) -> PolygonIoUEvaluator | LineCoverageEvaluator:
+    normalized = dataset_name.lower().strip()
+    if normalized in {"berruti", "berrutti"}:
+        return LineCoverageEvaluator()
+    return PolygonIoUEvaluator()
+
+
 def annotations_to_dicts(annotations: list[EvalAnnotation]) -> list[dict[str, Any]]:
     return [
         {

@@ -8,7 +8,7 @@ import torch
 import yaml
 
 from training.common import (
-    PolygonIoUEvaluator,
+    evaluator_for_dataset,
     evaluate_samples,
     load_eval_samples,
     load_model_for_eval,
@@ -85,6 +85,7 @@ def main() -> int:
         str(config.eval.dataset_name),
         root=config.eval.root,
         split=str(getattr(config.eval, "split", "test")),
+        max_samples=int(getattr(config.eval, "max_samples", 0) or 0),
     )
     metrics = evaluate_samples(
         model,
@@ -92,7 +93,7 @@ def main() -> int:
         device=device,
         canvas_size=int(config.eval.canvas_size),
         mag_ratio=float(config.eval.mag_ratio),
-        evaluator=PolygonIoUEvaluator(),
+        evaluator=evaluator_for_dataset(str(config.eval.dataset_name)),
     )
     print(json.dumps(metrics, indent=2, sort_keys=True))
     return 0

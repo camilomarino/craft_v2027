@@ -1,6 +1,7 @@
 """Shared contracts and utilities for detector families that live under training/."""
 
 from .eval_datasets import (
+    load_berrutti_eval_samples,
     load_ctw1500_eval_samples,
     load_eval_samples,
     load_icdar2013_eval_samples,
@@ -12,8 +13,10 @@ from .eval_datasets import (
 from .evaluation import (
     EvalAnnotation,
     EvalSample,
+    LineCoverageEvaluator,
     PolygonIoUEvaluator,
     evaluate_samples,
+    evaluator_for_dataset,
 )
 from .interfaces import (
     CharacterBoxPrediction,
@@ -47,6 +50,7 @@ __all__ = [
     "CharacterBoxPrediction",
     "DetectionTarget",
     "DetectorModel",
+    "load_berrutti_eval_samples",
     "load_ctw1500_eval_samples",
     "load_eval_samples",
     "load_icdar2013_eval_samples",
@@ -63,6 +67,7 @@ __all__ = [
     "ModelBatch",
     "ModelOutputs",
     "PolygonIoUEvaluator",
+    "LineCoverageEvaluator",
     "WordBoxPrediction",
     "ExponentialMovingAverage",
     "build_legacy_step_scheduler",
@@ -77,4 +82,5 @@ __all__ = [
     "to_builtin_data",
     "write_json_artifact",
     "evaluate_samples",
+    "evaluator_for_dataset",
 ]

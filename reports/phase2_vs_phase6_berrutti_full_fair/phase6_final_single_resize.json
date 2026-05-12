@@ -1,0 +1,18 @@
+{
+  "canvas_size": 2240,
+  "checkpoint": "training/phase6/exp/ddi_static_mix_dual_ddi_icdar_preserve/last_checkpoint.pth",
+  "checkpoint_path": "training/phase6/exp/ddi_static_mix_dual_ddi_icdar_preserve/last_checkpoint.pth",
+  "config": "phase6_snapshot",
+  "dataset": "berrutti",
+  "elapsed_seconds": 375.5523910522461,
+  "family": "craft_phase6",
+  "hmean": 0.9151346294963579,
+  "mag_ratio": 1.75,
+  "mode": "single_resize",
+  "name": "phase6_final",
+  "precision": 0.9988799004355943,
+  "predictions_total": 64280,
+  "recall": 0.8443454038997215,
+  "samples": 175,
+  "split": "all"
+}

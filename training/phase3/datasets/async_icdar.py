@@ -751,6 +751,7 @@ class AsyncPseudoLabelIcdarDataset(CustomDataset):
 
         return (
             img_name,
+            image,
             word_bboxes,
             words,
             word_level_char_bbox,

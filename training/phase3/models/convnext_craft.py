@@ -437,9 +437,14 @@ class ConvNextCraftModel(DetectorModel):
     def forward(self, batch: ModelBatch) -> ModelOutputs:
         return self.forward_eval(batch)
 
-    def _forward_impl(self, batch: ModelBatch) -> ModelOutputs:
+    def _forward_impl(
+        self,
+        batch: ModelBatch,
+        *,
+        use_model_amp: bool = False,
+    ) -> ModelOutputs:
         device_type = batch.images.device.type
-        autocast_enabled = bool(self.amp) and device_type == "cuda"
+        autocast_enabled = bool(use_model_amp and self.amp) and device_type == "cuda"
         forward_context = (
             torch.autocast(device_type=device_type, enabled=autocast_enabled)
             if device_type in {"cuda", "cpu"}
@@ -465,7 +470,7 @@ class ConvNextCraftModel(DetectorModel):
         return self._forward_impl(batch)
 
     def forward_eval(self, batch: ModelBatch) -> ModelOutputs:
-        return self._forward_impl(batch)
+        return self._forward_impl(batch, use_model_amp=True)
 
     def prepare_eval_batch(
         self,

@@ -1,15 +1,19 @@
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlencode
+from urllib.request import urlopen
 
 import scipy.io as scio
 
 from .paths import (
     EXPECTED_CTW1500_DIRS,
+    EXPECTED_DDI100_DIRS,
     EXPECTED_ICDAR_DIRS,
     EXPECTED_ICDAR2013_DIRS,
     EXPECTED_ICDAR2017_MLT_DIRS,
@@ -17,6 +21,7 @@ from .paths import (
     EXPECTED_TOTALTEXT_DIRS,
     ctw1500_root,
     data_root,
+    ddi100_root,
     ensure_repo_data_dirs,
     icdar2013_root,
     icdar2015_root,
@@ -40,10 +45,22 @@ class DownloadSource:
     url: str
 
 
+DDI100_PUBLIC_URL = "https://disk.360.yandex.kz/d/3p5nGPF_HFZwgw"
+YANDEX_PUBLIC_RESOURCES_URL = "https://cloud-api.yandex.net/v1/disk/public/resources"
+YANDEX_PUBLIC_DOWNLOAD_URL = (
+    "https://cloud-api.yandex.net/v1/disk/public/resources/download"
+)
+
+
 DATASETS: dict[str, DatasetSpec] = {
     "ctw1500": DatasetSpec(
         name="ctw1500",
         description="CTW-1500 curved-text benchmark used in the original CRAFT paper.",
+        required=False,
+    ),
+    "ddi100": DatasetSpec(
+        name="ddi100",
+        description="DDI-100 synthetic document dataset with word and character boxes.",
         required=False,
     ),
     "icdar2013": DatasetSpec(
@@ -81,6 +98,7 @@ DATASETS: dict[str, DatasetSpec] = {
 
 DATASET_ROOTS = {
     "ctw1500": ctw1500_root,
+    "ddi100": ddi100_root,
     "icdar2013": icdar2013_root,
     "icdar2015": icdar2015_root,
     "icdar2017_mlt": icdar2017_mlt_root,
@@ -91,6 +109,7 @@ DATASET_ROOTS = {
 
 DATASET_EXPECTED_DIRS = {
     "ctw1500": EXPECTED_CTW1500_DIRS,
+    "ddi100": EXPECTED_DDI100_DIRS,
     "icdar2013": EXPECTED_ICDAR2013_DIRS,
     "icdar2015": EXPECTED_ICDAR_DIRS,
     "icdar2017_mlt": EXPECTED_ICDAR2017_MLT_DIRS,
@@ -100,6 +119,7 @@ DATASET_EXPECTED_DIRS = {
 
 DEFAULT_IMPORT_SOURCES = {
     "ctw1500": "/home/cmarino/datasets/craft/CTW1500",
+    "ddi100": "/home/cmarino/datasets/craft/DDI-100",
     "icdar2013": "/home/cmarino/datasets/craft/ICDAR2013",
     "icdar2015": "/home/cmarino/datasets/craft/ICDAR2015-layout",
     "icdar2017_mlt": "/home/cmarino/datasets/craft/ICDAR2017-MLT",
@@ -110,6 +130,7 @@ DEFAULT_IMPORT_SOURCES = {
 
 MANUAL_PREPARE_URLS = {
     "ctw1500": "https://ctwdataset.github.io/",
+    "ddi100": "https://github.com/machine-intelligence-laboratory/DDI-100/tree/master/dataset",
     "icdar2013": "https://rrc.cvc.uab.es/?ch=2",
     "icdar2017_mlt": "https://rrc.cvc.uab.es/?ch=8",
     "msra_td500": "https://www.iapr-tc11.org/mediawiki/index.php/MSRA_Text_Detection_500_Database_(MSRA-TD500)",
@@ -118,6 +139,9 @@ MANUAL_PREPARE_URLS = {
 
 DEFAULT_DOWNLOAD_SOURCES: dict[str, tuple[DownloadSource, ...]] = {
     "ctw1500": (),
+    "ddi100": (
+        DownloadSource(label="yandex_public_folder", url=DDI100_PUBLIC_URL),
+    ),
     "icdar2013": (),
     "icdar2015": (
         DownloadSource(
@@ -183,6 +207,59 @@ def _extract_archive(archive_path: Path, output_dir: Path) -> None:
     shutil.unpack_archive(str(archive_path), str(output_dir))
 
 
+def _json_get(url: str, params: dict[str, str]) -> dict:
+    request_url = f"{url}?{urlencode(params)}"
+    with urlopen(request_url, timeout=60) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+def _yandex_public_items(public_url: str) -> list[dict]:
+    items: list[dict] = []
+    limit = 100
+    offset = 0
+    while True:
+        payload = _json_get(
+            YANDEX_PUBLIC_RESOURCES_URL,
+            {
+                "public_key": public_url,
+                "limit": str(limit),
+                "offset": str(offset),
+            },
+        )
+        embedded = payload.get("_embedded", {})
+        batch = list(embedded.get("items", []))
+        items.extend(batch)
+        total = int(embedded.get("total", len(items)))
+        if not batch or len(items) >= total:
+            return items
+        offset += len(batch)
+
+
+def _yandex_download_href(public_url: str, path: str) -> str:
+    payload = _json_get(
+        YANDEX_PUBLIC_DOWNLOAD_URL,
+        {
+            "public_key": public_url,
+            "path": path,
+        },
+    )
+    href = payload.get("href")
+    if not href:
+        raise RuntimeError(f"Yandex did not return a download href for {path}.")
+    return str(href)
+
+
+def _format_bytes(value: int | float | None) -> str:
+    if value is None:
+        return "unknown"
+    size = float(value)
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if abs(size) < 1024.0 or unit == "TiB":
+            return f"{size:.2f} {unit}"
+        size /= 1024.0
+    return f"{size:.2f} TiB"
+
+
 def _copy_tree(src: Path, dest: Path, import_mode: str) -> str:
     if not src.exists():
         raise FileNotFoundError(f"Missing source: {src}")
@@ -228,9 +305,11 @@ def _download_archive(
     *,
     url: str,
     curl_config: Path | None = None,
+    expected_size: int | None = None,
 ) -> None:
     if archive_path.exists():
-        return
+        if expected_size is None or archive_path.stat().st_size >= expected_size:
+            return
     archive_path.parent.mkdir(parents=True, exist_ok=True)
     cmd = ["curl"]
     if curl_config is not None:
@@ -457,6 +536,188 @@ def _normalize_icdar2015(stage_dir: Path, output_dir: Path) -> None:
         shutil.copytree(src, dest, symlinks=True)
 
 
+def _download_ddi100_file(
+    *,
+    public_url: str,
+    remote_path: str,
+    destination: Path,
+    expected_size: int | None,
+) -> None:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    existing_size = destination.stat().st_size if destination.exists() else 0
+    if expected_size:
+        percent = min(existing_size / expected_size * 100.0, 100.0)
+        print(
+            "ddi100 download file "
+            f"path={remote_path} existing={_format_bytes(existing_size)} "
+            f"expected={_format_bytes(expected_size)} percent={percent:.2f}%",
+            flush=True,
+        )
+    else:
+        print(
+            "ddi100 download file "
+            f"path={remote_path} existing={_format_bytes(existing_size)} "
+            "expected=unknown",
+            flush=True,
+        )
+    href = _yandex_download_href(public_url, remote_path)
+    _download_archive(destination, url=href, expected_size=expected_size)
+    final_size = destination.stat().st_size
+    if expected_size:
+        percent = min(final_size / expected_size * 100.0, 100.0)
+        print(
+            "ddi100 download complete "
+            f"path={remote_path} size={_format_bytes(final_size)} "
+            f"percent={percent:.2f}%",
+            flush=True,
+        )
+    else:
+        print(
+            f"ddi100 download complete path={remote_path} size={_format_bytes(final_size)}",
+            flush=True,
+        )
+
+
+def _extract_ddi100_part(archive_path: Path, books_dir: Path) -> Path:
+    part_dir = books_dir / archive_path.stem
+    marker = part_dir / ".extract_complete"
+    if marker.exists():
+        print(
+            f"ddi100 extract skip archive={archive_path.name} target={part_dir}",
+            flush=True,
+        )
+        return part_dir
+    if part_dir.exists():
+        shutil.rmtree(part_dir)
+    part_dir.mkdir(parents=True, exist_ok=True)
+    print(
+        f"ddi100 extract start archive={archive_path.name} target={part_dir}",
+        flush=True,
+    )
+    _extract_archive(archive_path, part_dir)
+    marker.write_text(archive_path.name + "\n", encoding="utf-8")
+    print(
+        f"ddi100 extract complete archive={archive_path.name} target={part_dir}",
+        flush=True,
+    )
+    return part_dir
+
+
+def _prepare_ddi100() -> Path:
+    root = ddi100_root()
+    download_dir = root / ".download"
+    books_dir = root / "books"
+    public_url = _dataset_env("ddi100", "PUBLIC_URL", DDI100_PUBLIC_URL)
+    items = _yandex_public_items(public_url)
+    file_items = sorted(
+        [
+            item
+            for item in items
+            if str(item.get("name", "")).endswith(".zip")
+            or str(item.get("name", "")) in {"train.pickle", "test.pickle"}
+        ],
+        key=lambda item: str(item["name"]),
+    )
+    if not file_items:
+        raise RuntimeError(f"No DDI-100 downloadable files found at {public_url}.")
+
+    def destination_for(filename: str) -> Path:
+        return download_dir / filename if filename.endswith(".zip") else root / filename
+
+    total_expected = sum(int(item.get("size") or 0) for item in file_items)
+    total_existing = 0
+    for item in file_items:
+        expected_size = int(item.get("size") or 0)
+        destination = destination_for(str(item["name"]))
+        if destination.exists():
+            total_existing += min(destination.stat().st_size, expected_size or destination.stat().st_size)
+    global_percent = (
+        total_existing / total_expected * 100.0 if total_expected else 0.0
+    )
+    print(
+        "ddi100 download plan "
+        f"files={len(file_items)} expected={_format_bytes(total_expected)} "
+        f"existing={_format_bytes(total_existing)} percent={global_percent:.2f}% "
+        f"root={root}",
+        flush=True,
+    )
+
+    downloaded: list[dict[str, str]] = []
+    for file_index, item in enumerate(file_items, start=1):
+        filename = str(item["name"])
+        expected_size = int(item.get("size") or 0) or None
+        remote_path = f"/{filename}"
+        destination = destination_for(filename)
+        if total_expected:
+            current_existing = 0
+            for current_item in file_items:
+                current_filename = str(current_item["name"])
+                current_expected = int(current_item.get("size") or 0)
+                current_destination = destination_for(current_filename)
+                if current_destination.exists():
+                    current_existing += min(
+                        current_destination.stat().st_size,
+                        current_expected or current_destination.stat().st_size,
+                    )
+            global_percent = current_existing / total_expected * 100.0
+        else:
+            global_percent = 0.0
+        print(
+            "ddi100 progress "
+            f"file={file_index}/{len(file_items)} name={filename} "
+            f"global_percent={global_percent:.2f}%",
+            flush=True,
+        )
+        _download_ddi100_file(
+            public_url=public_url,
+            remote_path=remote_path,
+            destination=destination,
+            expected_size=expected_size,
+        )
+        if filename.endswith(".zip"):
+            extracted_dir = _extract_ddi100_part(destination, books_dir)
+        else:
+            extracted_dir = root
+        downloaded.append(
+            {
+                "name": filename,
+                "path": str(destination),
+                "size_bytes": str(destination.stat().st_size),
+                "extracted_to": str(extracted_dir),
+            }
+        )
+
+    manifest_json = root / "download_manifest.json"
+    manifest_json.write_text(
+        json.dumps(
+            {
+                "dataset": "ddi100",
+                "source_url": public_url,
+                "root": str(root),
+                "download_dir": str(download_dir),
+                "books_dir": str(books_dir),
+                "files": downloaded,
+            },
+            indent=2,
+            sort_keys=True,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    _write_manifest(
+        data_root() / "manifests" / "ddi100.download.env",
+        {
+            "PUBLIC_URL": public_url,
+            "OUTPUT_DIR": str(root),
+            "DOWNLOAD_DIR": str(download_dir),
+            "BOOKS_DIR": str(books_dir),
+            "MANIFEST_JSON": str(manifest_json),
+            "PREPARE_MODE": "yandex_public_folder",
+        },
+    )
+    return root
+
+
 def prepare_dataset(name: str) -> Path:
     require_dataset(name)
     ensure_repo_data_dirs()
@@ -498,6 +759,9 @@ def prepare_dataset(name: str) -> Path:
             default_curl_config=Path.home() / ".kaggle" / "curl_kaggle.conf",
         )
 
+    if name == "ddi100":
+        return _prepare_ddi100()
+
     return _prepare_manual_dataset(name)
 
 
@@ -534,6 +798,34 @@ def import_dataset(name: str, import_mode: str = "auto") -> Path:
 
         _write_manifest(
             root / "manifests" / "icdar2015.imported.env",
+            {
+                "SOURCE": str(source_root),
+                "DESTINATION": str(destination_root),
+                "METHOD": "local-import",
+                "IMPORT_MODE": resolved_mode,
+            },
+        )
+        return destination_root
+
+    if name == "ddi100":
+        source_root = Path(
+            os.environ.get("DDI100_SRC", DEFAULT_IMPORT_SOURCES[name])
+        )
+        destination_root = ddi100_root()
+        resolved_mode = _copy_tree(
+            source_root / "books",
+            destination_root / "books",
+            import_mode,
+        )
+        for filename in ("train.pickle", "test.pickle"):
+            src = source_root / filename
+            dest = destination_root / filename
+            if src.exists():
+                if dest.exists() or dest.is_symlink():
+                    dest.unlink()
+                shutil.copy2(src, dest)
+        _write_manifest(
+            root / "manifests" / "ddi100.imported.env",
             {
                 "SOURCE": str(source_root),
                 "DESTINATION": str(destination_root),
@@ -613,10 +905,46 @@ def _validate_directory_dataset(name: str) -> dict[str, object]:
     return {"name": name, "ok": not problems, "problems": problems, "details": details}
 
 
+def _validate_ddi100() -> dict[str, object]:
+    dataset_root_path = ddi100_root()
+    books_dir = dataset_root_path / "books"
+    problems: list[str] = []
+    if not books_dir.exists():
+        problems.append(f"Missing DDI-100 books directory: {books_dir}")
+    for filename in ("train.pickle", "test.pickle"):
+        if not (dataset_root_path / filename).exists():
+            problems.append(f"Missing DDI-100 split file: {dataset_root_path / filename}")
+
+    book_dirs = sorted(item for item in books_dir.glob("*") if item.is_dir()) if books_dir.exists() else []
+    complete_markers = sum(1 for item in book_dirs if (item / ".extract_complete").exists())
+    gen_imgs_dirs = sorted(books_dir.glob("**/gen_imgs")) if books_dir.exists() else []
+    gen_boxes_dirs = sorted(books_dir.glob("**/gen_boxes")) if books_dir.exists() else []
+    if books_dir.exists() and not book_dirs:
+        problems.append(f"DDI-100 books directory is empty: {books_dir}")
+    if book_dirs and not gen_imgs_dirs:
+        problems.append("No DDI-100 book contains gen_imgs/.")
+    if book_dirs and not gen_boxes_dirs:
+        problems.append("No DDI-100 book contains gen_boxes/.")
+
+    details = {
+        "root": str(dataset_root_path),
+        "books_dir": str(books_dir),
+        "book_count": len(book_dirs),
+        "complete_extract_count": complete_markers,
+        "gen_imgs_dir_count": len(gen_imgs_dirs),
+        "gen_boxes_dir_count": len(gen_boxes_dirs),
+        "train_pickle": str(dataset_root_path / "train.pickle"),
+        "test_pickle": str(dataset_root_path / "test.pickle"),
+    }
+    return {"name": "ddi100", "ok": not problems, "problems": problems, "details": details}
+
+
 def validate_dataset(name: str) -> dict[str, object]:
     require_dataset(name)
     if name == "synthtext":
         return _validate_synthtext()
+    if name == "ddi100":
+        return _validate_ddi100()
     return _validate_directory_dataset(name)
 
 

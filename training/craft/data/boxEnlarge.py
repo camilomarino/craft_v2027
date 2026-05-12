@@ -53,8 +53,14 @@ def enlargebox(box, h, w, enlarge_size, horizontal_text_bool):
     Apoint, Bpoint, Cpoint, Dpoint = box
     K1, B1 = lineBiasAndK(box[0], box[2])
     K2, B2 = lineBiasAndK(box[3], box[1])
-    X = (B2 - B1)/(K1 - K2)
-    Y = K1 * X + B1
+    denominator = K1 - K2
+    if abs(denominator) < 1e-6 or not np.isfinite(denominator):
+        X, Y = np.mean(box, axis=0)
+    else:
+        X = (B2 - B1) / denominator
+        Y = K1 * X + B1
+        if not np.isfinite(X) or not np.isfinite(Y):
+            X, Y = np.mean(box, axis=0)
     center = [X, Y]
 
     x1, y1 = sidePoint(Apoint, center, h, w, 'leftTop', enlarge_size)

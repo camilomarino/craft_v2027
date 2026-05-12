@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 import math
+import pickle
 import re
 from pathlib import Path
 from typing import Any, Callable
@@ -39,6 +41,35 @@ def _polygon_annotation(
     ignore: bool = False,
 ) -> EvalAnnotation:
     return EvalAnnotation(points=points.astype(np.float32), text=text, ignore=ignore)
+
+
+def _order_xy_quad(points: np.ndarray) -> np.ndarray:
+    pts = np.asarray(points, dtype=np.float32).reshape(4, 2)
+    center = pts.mean(axis=0)
+    angles = np.arctan2(pts[:, 1] - center[1], pts[:, 0] - center[0])
+    ordered = pts[np.argsort(angles)].astype(np.float32)
+    start = int(np.argmin(ordered.sum(axis=1)))
+    ordered = np.roll(ordered, -start, axis=0)
+    if ordered[1, 0] < ordered[-1, 0]:
+        ordered = np.concatenate([ordered[:1], ordered[:0:-1]], axis=0)
+    return ordered.astype(np.float32)
+
+
+def _ddi_yx_to_xy(points: Any) -> np.ndarray:
+    pts = np.asarray(points, dtype=np.float32).reshape(-1, 2)
+    if pts.shape[0] != 4:
+        raise ValueError(f"Expected a 4-point DDI box, got shape {pts.shape}.")
+    return _order_xy_quad(pts[:, [1, 0]])
+
+
+def _ddi_word_polygon_from_chars(char_boxes: list[np.ndarray]) -> np.ndarray:
+    points = np.concatenate(char_boxes, axis=0)
+    x_min, y_min = points.min(axis=0)
+    x_max, y_max = points.max(axis=0)
+    return np.asarray(
+        [[x_min, y_min], [x_max, y_min], [x_max, y_max], [x_min, y_max]],
+        dtype=np.float32,
+    )
 
 
 def _parse_icdar2013_line(line: str) -> EvalAnnotation:
@@ -456,9 +487,162 @@ def load_ctw1500_eval_samples(
     )
 
 
+def load_ddi100_eval_samples(
+    root: str | Path,
+    *,
+    split: str = "test",
+    max_samples: int = 0,
+) -> list[EvalSample]:
+    base = Path(root)
+    books_root = base / "books"
+    split_ids: dict[str, set[str]] | None = None
+    if split not in {"all", "all_discovered", "*", ""}:
+        split_file = base / f"{split}.pickle"
+        with open(split_file, "rb") as handle:
+            payload = pickle.load(handle)
+        split_ids = {
+            f"{book_index:02d}": {str(page_id) for page_id in page_ids}
+            for book_index, page_ids in enumerate(payload, start=1)
+        }
+
+    samples: list[EvalSample] = []
+    for mask_path in books_root.glob("**/gen_masks/*_0.png"):
+        parts = mask_path.parts
+        book_id = parts[parts.index("books") + 1]
+        image_stem = "_".join(mask_path.stem.split("_")[:-1])
+        page_id = image_stem.split("_")[0]
+        if split_ids is not None and page_id not in split_ids.get(book_id, set()):
+            continue
+        book_dir = mask_path.parents[1]
+        image_path = book_dir / "gen_imgs" / f"{image_stem}.png"
+        box_path = book_dir / "gen_boxes" / f"{image_stem}.pickle"
+        if not image_path.exists() or not box_path.exists():
+            continue
+        with open(box_path, "rb") as handle:
+            boxes = pickle.load(handle)
+        annotations: list[EvalAnnotation] = []
+        for word_info in boxes:
+            char_boxes = [
+                _ddi_yx_to_xy(char_info["box"])
+                for char_info in list(word_info.get("chars", []))
+                if "box" in char_info
+            ]
+            if not char_boxes:
+                continue
+            text = str(word_info.get("text", ""))
+            annotations.append(
+                _polygon_annotation(
+                    _ddi_word_polygon_from_chars(char_boxes),
+                    text=text,
+                    ignore=text in {"###", ""},
+                )
+            )
+        samples.append(
+            EvalSample(
+                image_path=image_path,
+                annotations=annotations,
+                sample_id=f"{book_id}/{image_stem}",
+                raw={"split": split, "dataset_name": "ddi100", "mask_path": str(mask_path)},
+            )
+        )
+        if max_samples > 0 and len(samples) >= max_samples:
+            break
+    return samples
+
+
+def load_berrutti_eval_samples(
+    root: str | Path,
+    *,
+    split: str = "all",
+) -> list[EvalSample]:
+    """Load Berrutti line-level VIA annotations.
+
+    The Berrutti release in this environment stores one image folder plus a VIA2
+    JSON whose regions are line-level rectangles. This loader intentionally
+    exposes those rectangles as evaluation polygons; it does not create word- or
+    character-level targets.
+    """
+
+    base = Path(root)
+    if split not in {"all", "test", "full", ""}:
+        raise ValueError(
+            "Unknown Berrutti split "
+            f"'{split}'. Expected one of: all, test, full."
+        )
+
+    image_dir = base / "images"
+    gt_path = base / "bounding_boxes_lines" / "bounding_boxes_lines_via2.json"
+    payload = json.loads(gt_path.read_text(encoding="utf-8"))
+    records = payload.get("_via_img_metadata", payload)
+    if not isinstance(records, dict):
+        raise ValueError(f"Unexpected Berrutti VIA payload in {gt_path}")
+
+    samples: list[EvalSample] = []
+    for key in sorted(records):
+        record = records[key]
+        if not isinstance(record, dict):
+            continue
+        filename = str(record.get("filename", ""))
+        if not filename:
+            continue
+        image_path = image_dir / filename
+        if not image_path.exists():
+            continue
+        regions = record.get("regions", [])
+        region_iter = regions.values() if isinstance(regions, dict) else regions
+        annotations: list[EvalAnnotation] = []
+        for region in region_iter:
+            if not isinstance(region, dict):
+                continue
+            shape = region.get("shape_attributes", {})
+            attrs = region.get("region_attributes", {})
+            if not isinstance(shape, dict):
+                continue
+            text = ""
+            if isinstance(attrs, dict):
+                text = str(attrs.get("text", ""))
+            if {"x", "y", "width", "height"}.issubset(shape):
+                x = float(shape["x"])
+                y = float(shape["y"])
+                width = float(shape["width"])
+                height = float(shape["height"])
+                points = np.asarray(
+                    [
+                        [x, y],
+                        [x + width, y],
+                        [x + width, y + height],
+                        [x, y + height],
+                    ],
+                    dtype=np.float32,
+                )
+            elif "all_points_x" in shape and "all_points_y" in shape:
+                xs = np.asarray(shape["all_points_x"], dtype=np.float32)
+                ys = np.asarray(shape["all_points_y"], dtype=np.float32)
+                if len(xs) < 3 or len(xs) != len(ys):
+                    continue
+                points = np.stack([xs, ys], axis=1)
+            else:
+                continue
+            annotations.append(
+                _polygon_annotation(points, text=text, ignore=text in {"###", ""})
+            )
+        samples.append(
+            EvalSample(
+                image_path=image_path,
+                annotations=annotations,
+                sample_id=image_path.stem,
+                raw={"split": split or "all", "dataset_name": "berrutti"},
+            )
+        )
+    return samples
+
+
 EVAL_DATASET_LOADERS: dict[str, Any] = {
+    "berruti": load_berrutti_eval_samples,
+    "berrutti": load_berrutti_eval_samples,
     "ctw1500": load_ctw1500_eval_samples,
     "custom_data": load_icdar2015_eval_samples,
+    "ddi100": load_ddi100_eval_samples,
     "icdar2013": load_icdar2013_eval_samples,
     "icdar2015": load_icdar2015_eval_samples,
     "icdar2017_mlt": load_icdar2017_mlt_eval_samples,
@@ -473,6 +657,7 @@ def load_eval_samples(
     *,
     root: str | Path,
     split: str = "test",
+    max_samples: int = 0,
 ) -> list[EvalSample]:
     try:
         loader = EVAL_DATASET_LOADERS[dataset_name]
@@ -481,4 +666,9 @@ def load_eval_samples(
         raise ValueError(
             f"Unknown eval dataset '{dataset_name}'. Known datasets: {known}"
         ) from exc
-    return loader(root, split=split)
+    if dataset_name == "ddi100":
+        return loader(root, split=split, max_samples=max_samples)
+    samples = loader(root, split=split)
+    if max_samples > 0:
+        return samples[:max_samples]
+    return samples

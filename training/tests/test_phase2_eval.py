@@ -55,8 +55,8 @@ class CraftModernEvalTests(unittest.TestCase):
                         return_value={"hmean": 0.1, "precision": 0.2, "recall": 0.3},
                     ) as evaluate:
                         with patch(
-                            "training.phase2.eval.PolygonIoUEvaluator"
-                        ) as evaluator_cls:
+                            "training.phase2.eval.evaluator_for_dataset"
+                        ) as evaluator_for_dataset:
                             with patch(
                                 "sys.argv",
                                 [
@@ -76,6 +76,7 @@ class CraftModernEvalTests(unittest.TestCase):
             "synthtext",
             root="/tmp/synth",
             split="full",
+            max_samples=0,
         )
         evaluate.assert_called_once()
-        evaluator_cls.assert_called_once()
+        evaluator_for_dataset.assert_called_once_with("synthtext")

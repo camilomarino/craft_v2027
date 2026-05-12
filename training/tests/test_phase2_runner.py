@@ -486,7 +486,7 @@ class CraftModernRunnerTests(unittest.TestCase):
 
             self.assertEqual(result["step"], 4)
             self.assertTrue((tmp / "last.pth").exists())
-            self.assertTrue((tmp / "last_step4.pth").exists())
+            self.assertFalse((tmp / "last_step4.pth").exists())
             self.assertTrue((tmp / "best.pth").exists())
             self.assertTrue((tmp / "best_step4.pth").exists())
             self.assertTrue((tmp / "history.json").exists())
@@ -574,6 +574,31 @@ class CraftModernRunnerTests(unittest.TestCase):
 
             self.assertEqual(result["step"], 1)
             self.assertTrue((tmp / "last.pth").exists())
+            self.assertFalse((tmp / "last_step1.pth").exists())
+
+    def test_periodic_checkpoint_keeps_step_snapshots_when_enabled(
+        self,
+    ) -> None:
+        runner = Phase2CraftRunner()
+        model = _RunnerDummyModel()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            raw = _base_config_dict()
+            raw["train"]["last_checkpoint_path"] = str(tmp / "last.pth")
+            raw["train"]["save_every_n_steps"] = 1
+            raw["train"]["keep_step_checkpoints"] = True
+            raw["train"]["max_steps"] = 1
+            config = ConfigNode(raw)
+
+            with patch.object(
+                Phase2CraftRunner,
+                "_build_adapter",
+                return_value=_FakeAdapter(),
+            ):
+                result = runner.fit(model, config)
+
+            self.assertEqual(result["step"], 1)
+            self.assertTrue((tmp / "last.pth").exists())
             self.assertTrue((tmp / "last_step1.pth").exists())
 
     def test_runner_writes_train_log_and_step_checkpoint_names(self) -> None:
@@ -600,7 +625,7 @@ class CraftModernRunnerTests(unittest.TestCase):
             self.assertIn("starting run", log_text)
             self.assertIn("progress step=1/1", log_text)
             self.assertIn("checkpoint label=last step=1", log_text)
-            self.assertTrue((tmp / "last_step1.pth").exists())
+            self.assertFalse((tmp / "last_step1.pth").exists())
 
     def test_icdar_teacher_refresh_updates_dataset_periodically(self) -> None:
         runner = Phase2CraftRunner()

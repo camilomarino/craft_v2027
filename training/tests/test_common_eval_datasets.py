@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -254,6 +255,60 @@ class CommonEvalDatasetTests(unittest.TestCase):
             samples[0].annotations[0].points.tolist(),
             [[1.0, 2.0], [11.0, 2.0], [11.0, 12.0], [1.0, 12.0]],
         )
+
+    def test_load_eval_samples_reads_berrutti_line_annotations(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            self._touch_image(root / "images" / "page_1.png")
+            gt_dir = root / "bounding_boxes_lines"
+            gt_dir.mkdir(parents=True)
+            (gt_dir / "bounding_boxes_lines_via2.json").write_text(
+                json.dumps(
+                    {
+                        "_via_img_metadata": {
+                            "page_1": {
+                                "filename": "page_1.png",
+                                "regions": [
+                                    {
+                                        "shape_attributes": {
+                                            "name": "rect",
+                                            "x": 10,
+                                            "y": 20,
+                                            "width": 100,
+                                            "height": 30,
+                                        },
+                                        "region_attributes": {"text": "HELLO WORLD"},
+                                    },
+                                    {
+                                        "shape_attributes": {
+                                            "name": "polygon",
+                                            "all_points_x": [1, 11, 10, 2],
+                                            "all_points_y": [2, 3, 12, 13],
+                                        },
+                                        "region_attributes": {"text": "###"},
+                                    },
+                                ],
+                            }
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            samples = load_eval_samples("berrutti", root=root, split="all")
+            alias_samples = load_eval_samples("berruti", root=root, split="all")
+
+        self.assertEqual(len(samples), 1)
+        self.assertEqual(len(alias_samples), 1)
+        self.assertEqual(samples[0].sample_id, "page_1")
+        self.assertEqual(samples[0].raw["dataset_name"], "berrutti")
+        self.assertEqual(len(samples[0].annotations), 2)
+        self.assertEqual(samples[0].annotations[0].text, "HELLO WORLD")
+        self.assertEqual(
+            samples[0].annotations[0].points.tolist(),
+            [[10.0, 20.0], [110.0, 20.0], [110.0, 50.0], [10.0, 50.0]],
+        )
+        self.assertTrue(samples[0].annotations[1].ignore)
 
     def test_load_eval_samples_limits_synthtext_test_split_to_legacy_window(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

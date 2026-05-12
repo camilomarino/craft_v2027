@@ -165,8 +165,8 @@ class CraftModernConfigTests(unittest.TestCase):
         self.assertEqual(config.model.pyramid_channels, 96)
         self.assertEqual(config.train.backbone_lr_scale, 0.1)
         self.assertEqual(config.train.layer_decay, 0.8)
-        self.assertEqual(config.train.real_batch_size, 16)
-        self.assertEqual(config.train.synth_batch_size, 4)
+        self.assertEqual(config.train.real_batch_size, 12)
+        self.assertEqual(config.train.synth_batch_size, 3)
         self.assertEqual(config.train.scheduler, "legacy_step_decay")
         self.assertEqual(config.train.lr_decay_steps, [7500, 15000])
         self.assertTrue(config.train.freeze_backbone)
@@ -184,6 +184,19 @@ class CraftModernConfigTests(unittest.TestCase):
         self.assertEqual(config.train.word_crops.blank_image_value, "zero")
         self.assertEqual(config.train.word_crops.source_weights.icdar2015, 0.5)
         self.assertEqual(config.train.word_crops.source_weights.synthtext, 0.5)
+        self.assertTrue(config.train.multiscale.enabled)
+        self.assertEqual(
+            [entry["output_size"] for entry in config.train.multiscale.sizes],
+            [512, 768, 1024, 2048],
+        )
+        self.assertEqual(
+            [entry["batch_size"] for entry in config.train.multiscale.sizes],
+            [20, 10, 5, 1],
+        )
+        self.assertEqual(
+            [entry["synth_batch_size"] for entry in config.train.multiscale.sizes],
+            [5, 2, 1, 0],
+        )
         self.assertFalse(config.train.early_stopping)
         self.assertTrue(config.train.collapse_guard_enabled)
         self.assertEqual(config.train.teacher_update_policy, "on_full_eval_accept")

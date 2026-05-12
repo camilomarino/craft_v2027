@@ -97,6 +97,33 @@ class CraftModernPhase3Tests(unittest.TestCase):
         self.assertEqual(config.train.layer_decay, 0.8)
         self.assertIn("/training/phase3/exp", config.train.log_path)
 
+    def test_phase3_prunes_non_best_step_checkpoints_when_disabled(self) -> None:
+        config = _tiny_phase3_config()
+        config.train.keep_step_checkpoints = False
+        runner = Phase3CraftRunner()
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            last_path = tmp / "last.pth"
+            old_last_step = tmp / "last_step250.pth"
+            old_last_step.write_text("old", encoding="utf-8")
+            runner._prune_step_checkpoints(str(last_path))
+            self.assertFalse(old_last_step.exists())
+
+            best_path = tmp / "best.pth"
+            old_best_step = tmp / "best_step10000.pth"
+            new_best_step = tmp / "best_step20000.pth"
+            old_best_step.write_text("old", encoding="utf-8")
+            new_best_step.write_text("new", encoding="utf-8")
+            runner._prune_step_checkpoints(
+                str(best_path),
+                keep_paths={str(new_best_step)},
+            )
+            self.assertFalse(old_best_step.exists())
+            self.assertTrue(new_best_step.exists())
+            self.assertFalse(runner._should_write_step_checkpoint(config, label="last"))
+            self.assertTrue(runner._should_write_step_checkpoint(config, label="best"))
+
     def test_phase3_icdar_config_uses_guarded_control_interval(self) -> None:
         config = ConfigNode(load_config("phase3/icdar2015_full"))
         runner = Phase3CraftRunner()
@@ -186,6 +213,38 @@ class CraftModernPhase3Tests(unittest.TestCase):
             ),
             32,
         )
+
+    def test_multiscale_synth_batch_size_can_be_disabled_per_scale(self) -> None:
+        raw = load_config("phase3/icdar2015_smoke")
+        raw["data"]["output_size"] = 768
+        raw["train"]["real_batch_size"] = 10
+        raw["train"]["synth_batch_size"] = 2
+        raw["train"]["multiscale"] = {
+            "enabled": True,
+            "base_output_size": 768,
+            "batch_size_policy": "constant_pixels",
+            "sizes": [
+                {
+                    "output_size": 2048,
+                    "batch_size": 1,
+                    "synth_batch_size": 0,
+                    "weight": 1.0,
+                },
+            ],
+        }
+        runner = Phase3CraftRunner()
+        config = ConfigNode(raw)
+        specs = runner._multiscale_specs(
+            config,
+            primary_batch_size=10,
+            synth_batch_size=2,
+        )
+        self.assertEqual(specs[0]["batch_size"], 1)
+        self.assertEqual(specs[0]["synth_batch_size"], 0)
+
+        scaled = runner._config_for_scale(config, specs[0], dataset_name="icdar2015")
+        self.assertEqual(scaled.train.real_batch_size, 1)
+        self.assertEqual(scaled.train.synth_batch_size, 0)
 
     def test_keep_ratio_resize_pads_without_training_on_padding(self) -> None:
         image = np.full((20, 40, 3), 200, dtype=np.uint8)
@@ -369,6 +428,43 @@ class CraftModernPhase3Tests(unittest.TestCase):
                 do_not_care_label=["###", ""],
                 pseudo_cache=pseudo_cache,
             )
+            refresh_dataset = async_dataset._build_refresh_dataset()
+            refresh_dataset.update_model(torch.nn.Identity())
+            refresh_dataset.update_device(0)
+            with patch.object(
+                refresh_dataset.pseudo_charbox_builder,
+                "build_char_box",
+                side_effect=[
+                    (
+                        np.asarray(
+                            [
+                                [[0, 0], [20, 0], [20, 16], [0, 16]],
+                                [[20, 0], [40, 0], [40, 16], [20, 16]],
+                            ],
+                            dtype=np.float32,
+                        ),
+                        1.0,
+                        True,
+                    ),
+                    (
+                        np.asarray(
+                            [
+                                [[42, 0], [49, 0], [49, 16], [42, 16]],
+                                [[49, 0], [56, 0], [56, 16], [49, 16]],
+                                [[56, 0], [62, 0], [62, 16], [56, 16]],
+                            ],
+                            dtype=np.float32,
+                        ),
+                        0.5,
+                        True,
+                    ),
+                ],
+            ):
+                cached_entry = async_dataset._build_cached_entry(refresh_dataset, 0)
+            self.assertEqual(len(cached_entry), 8)
+            self.assertEqual(cached_entry[0], "img_1.jpg")
+            self.assertEqual(cached_entry[1].shape, image.shape)
+
             payload = (
                 "img_1.jpg",
                 image,

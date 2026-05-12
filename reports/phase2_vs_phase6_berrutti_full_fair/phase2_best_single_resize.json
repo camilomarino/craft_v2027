@@ -1,0 +1,18 @@
+{
+  "canvas_size": 2240,
+  "checkpoint": "training/phase2/exp/icdar2015_full_guarded/best_checkpoint.pth",
+  "checkpoint_path": "training/phase2/exp/icdar2015_full_guarded/best_checkpoint.pth",
+  "config": "phase2",
+  "dataset": "berrutti",
+  "elapsed_seconds": 338.027081489563,
+  "family": "craft_phase2",
+  "hmean": 0.9308624153895065,
+  "mag_ratio": 1.75,
+  "mode": "single_resize",
+  "name": "phase2_best",
+  "precision": 0.9981300529818322,
+  "predictions_total": 54547,
+  "recall": 0.8720891364902507,
+  "samples": 175,
+  "split": "all"
+}

@@ -11,8 +11,10 @@ import torch
 from training.common.evaluation import (
     EvalAnnotation,
     EvalSample,
+    LineCoverageEvaluator,
     PolygonIoUEvaluator,
     evaluate_samples,
+    evaluator_for_dataset,
 )
 from training.common.interfaces import (
     DetectorModel,
@@ -149,6 +151,48 @@ class CommonEvaluationTests(unittest.TestCase):
                 model, [sample], device="cpu", evaluator=PolygonIoUEvaluator()
             )
         self.assertAlmostEqual(metrics["hmean"], 1.0)
+
+    def test_line_coverage_evaluator_matches_word_boxes_inside_line(self) -> None:
+        evaluator = LineCoverageEvaluator(
+            pred_inside_constraint=0.5,
+            line_horizontal_coverage_constraint=0.25,
+        )
+        result = evaluator.evaluate_image(
+            gt=[
+                {
+                    "points": np.array(
+                        [[0, 0], [100, 0], [100, 20], [0, 20]], dtype=np.float32
+                    ),
+                    "text": "A LINE",
+                    "ignore": False,
+                }
+            ],
+            pred=[
+                {
+                    "points": np.array(
+                        [[5, 5], [35, 5], [35, 15], [5, 15]], dtype=np.float32
+                    ),
+                    "text": "",
+                    "ignore": False,
+                },
+                {
+                    "points": np.array(
+                        [[45, 5], [80, 5], [80, 15], [45, 15]], dtype=np.float32
+                    ),
+                    "text": "",
+                    "ignore": False,
+                },
+            ],
+        )
+
+        self.assertAlmostEqual(result["recall"], 1.0)
+        self.assertAlmostEqual(result["precision"], 1.0)
+        self.assertAlmostEqual(result["hmean"], 1.0)
+
+    def test_evaluator_for_dataset_uses_line_coverage_for_berrutti(self) -> None:
+        self.assertIsInstance(evaluator_for_dataset("berrutti"), LineCoverageEvaluator)
+        self.assertIsInstance(evaluator_for_dataset("berruti"), LineCoverageEvaluator)
+        self.assertIsInstance(evaluator_for_dataset("icdar2015"), PolygonIoUEvaluator)
 
 
 if __name__ == "__main__":
